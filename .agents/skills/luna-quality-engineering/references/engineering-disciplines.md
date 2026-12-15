@@ -40,3 +40,7 @@ For acceptance fidelity, use reliable requirements and observable contracts. If 
 Use Protocol v2 section 5 when consequential boundaries or interfaces change. Prefer a small stable interface hiding cohesive behavior and isolate volatile external integrations behind adapters.
 
 Inspect whether callers depend on private details, domain concepts have inconsistent representations, or a single logical change causes unrelated edits across many modules. Reshape a boundary only when doing so reduces real coupling, duplication, or change cost. Avoid abstraction for hypothetical future needs and unrelated aesthetic refactoring.
+
+## Core-value delivery
+
+For substantial features, choose the smallest runnable end-to-end slice with observable user value. Apply Core's existing TDD and readiness contracts; do not defer security or integrity prerequisites or omit the remaining authorized scope. Use feedback to prioritize refinements rather than speculative feature expansion.

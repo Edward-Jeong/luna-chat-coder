@@ -50,3 +50,7 @@ Do not introduce a new heavy test stack only to satisfy this checklist unless th
 - **Nit** — low-impact polish with no meaningful correctness or consistency risk.
 
 Any blocker means the UI change is not merge-ready.
+
+## Reference fidelity (conditional)
+
+When an authorized visual reference is supplied and fidelity is a goal, capture the actual implementation at matched viewport, state, theme and scale. Compare layout, typography, spacing, colors, component states and responsive behavior against that reference. Record specific differences, fix the material ones, then capture again. Bound iterations by acceptance criteria and diminishing returns. Preserve accessibility and security; document intentional deviations. If browser capture is unavailable, report the visual check as unrun rather than assuming fidelity.
