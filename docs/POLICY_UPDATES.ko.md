@@ -1,6 +1,6 @@
 # 기존 프로젝트와 Codex 공통 정책 업데이트
 
-Luna 정책 revision 2.2는 자연어로 요청한 코드베이스 설명, 온보딩, 계획의 범위를 명확히 합니다. 기존 템플릿 복사본은 원본 수정만으로 갱신되지 않습니다.
+Luna 정책 revision 2.3은 기존 2.2에 사용자 의도 보존, 핵심 가치 중심 개발, 피드백 자산화, 레퍼런스 검증 및 모델 변경 평가를 추가합니다. 기존 템플릿 복사본은 원본 수정만으로 갱신되지 않습니다.
 
 ## 공통 원칙과 프로젝트 규칙
 
@@ -73,3 +73,16 @@ python3 scripts/apply-luna-policy.py --codex-home "${CODEX_HOME:-$HOME/.codex}" 
 검증 기준: `python -m unittest discover -s tests -v`와 `python .agents/skills/doctor/scripts/health.py --root . --deep`.
 
 공식 지침: [OpenAI의 AGENTS.md 검색·우선순위 설명](https://learn.chatgpt.com/docs/agent-configuration/agents-md).
+
+## Continuous Improvement 적용 범위
+
+전역 Core 업데이트만으로 기본 개선 원칙은 기존 프로젝트에도 전달됩니다. 상세 피드백 스킬은 선택적으로 사용자 범위에 설치합니다. 기존 AI Work Asset Pack 및 luna-prompt-intake가 있으면 먼저 실제 파일과 영수증을 확인하고 재사용합니다. 프로젝트별 구형 Luna 정책 포인터가 충돌하면 해당 프로젝트를 별도 검토·업데이트합니다. 전역 정책이 프로젝트별 보안 규칙을 대체하지 않습니다.
+
+선택형 피드백 스킬은 기존 prune-tests 설치와 별개로 다음 명령을 사용합니다.
+
+```powershell
+python scripts/install_codex_shared_skills.py --skill luna-continuous-learning --dry-run
+python scripts/install_codex_shared_skills.py --skill luna-continuous-learning
+```
+
+동일 이름의 비관리 스킬 또는 수정된 관리 파일은 덮어쓰지 않습니다. 기존 백업 충돌 시 이전 백업을 별도 보관하고 재검토합니다. 새 Codex 세션에서 활성 지침과 발견된 스킬을 확인하십시오. 프로젝트 로컬의 동명 스킬 또는 구형 Core 포인터가 있다면 먼저 충돌을 검토합니다.

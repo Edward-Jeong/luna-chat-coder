@@ -7,7 +7,7 @@ import os
 import tempfile
 from pathlib import Path
 
-REVISION = "2.2"
+REVISION = "2.3"
 BEGIN = b"<!-- BEGIN LUNA MANAGED POLICY -->"
 END = b"<!-- END LUNA MANAGED POLICY -->"
 

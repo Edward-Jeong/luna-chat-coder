@@ -1,6 +1,6 @@
 # Luna Core Engineering Protocol v2
 
-Policy revision: 2.2 (2026-11-25). This document owns shared execution, review independence, verification, and readiness policy. Specialist documents own routing and gate triggers; their summaries must not redefine this contract.
+Policy revision: 2.3 (2026-12-15). This document owns shared execution, review independence, verification, and readiness policy. Specialist documents own routing and gate triggers; their summaries must not redefine this contract.
 
 Luna Core Engineering Protocol v2 is the shared engineering policy for Luna-enabled repositories and Codex usage. It consolidates Luna's existing exact-state, routing, quality, design, and security practices with five focused engineering disciplines: bounded grilling, risk-calibrated TDD, evidence-first debugging, dual-axis review, and codebase-aware design.
 
@@ -55,6 +55,8 @@ Requirements
 -> pull request
 ```
 
+For new products or substantial features, prioritize the smallest end-to-end slice that demonstrates the user's core value, with appropriate architecture, security, integrity and verification intact. Seek feedback where it materially changes the next decision; do not interpret an early slice as completion of the full authorized scope.
+
 For incidents, preserve evidence and diagnose before architecture or implementation work. For security work, authorization and scope remain mandatory before active testing.
 
 ## 4. Bounded requirement grilling
@@ -70,6 +72,8 @@ Before implementation:
 - when ambiguity is routine and reversible, make the most conservative reasonable assumption, record it, and proceed.
 
 A task should not be blocked merely because every preference is not specified.
+
+For complex requests, preserve a compact internal task contract: objective, mode, original explicit requirements, constraints, assumptions, acceptance and verification. Reconcile it with the original request before implementation and completion; distinguish inferred preferences from requirements. Do not invent authorization, silently drop details, or require routine approval of a rewritten prompt. Reuse an existing prompt-intake skill when available rather than installing a competing one.
 
 ## 5. Codebase-aware design
 
@@ -218,7 +222,15 @@ A failing required check is not waived by a successful unrelated check. Publishi
 
 Do not treat source edits alone as completion when the request included verification, GitHub publication, or PR creation.
 
-## 14. Codex and GPT-6 Astra adaptation
+## 14. Continuous improvement
+
+When feedback reveals a reusable correction, first inspect existing applicable rules, skills, checks and any AI Work Asset Pack inventory/receipt. Distinguish a one-off correction, project-specific convention, shared rule, reusable procedure and repeatable failure. Reuse or propose the smallest change to the existing owner; prefer an executable regression check for repeatable failures. Do not silently promote a preference to permanent global policy or persist customer data, credentials or raw conversation. Apply durable changes only within authorized scope. Verify actual files, relevant checks and installation evidence before claiming persistence or activation. Separate recorded, installed, discovered and behaviorally verified states.
+
+For material UI work with an authorized reference, use the existing design review to compare actual rendered output with the reference under matched conditions; record material differences and verify corrections within a bounded loop. Preserve accessibility, security and project constraints; report missing rendering evidence. Do not impose this on unrelated tasks.
+
+For deliberate model, router, or major skill upgrades, compare a fixed representative task set against a pinned baseline when feasible. Hold fixtures, acceptance rubric and evaluation conditions constant; report unrun cases, regressions, cost/latency if observed, and limits. Do not infer behavioral improvement from static checks or model names. This evaluation is not required for ordinary project tasks.
+
+## 15. Codex and GPT-6 Astra adaptation
 
 When GPT-6 Astra is used through an API or compatible agent harness, Luna should take advantage of its stronger instruction following and workflow persistence while guarding against instruction sprawl.
 

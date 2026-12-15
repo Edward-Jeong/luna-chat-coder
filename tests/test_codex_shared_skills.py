@@ -65,7 +65,7 @@ class SharedSkillInstallTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "modified"):
             self.run_install(uninstall=True)
         self.assertEqual((self.dest / "SKILL.md").read_text(), "CUSTOM")
-        self.assertNotEqual((self.dest / "LICENSE.upstream.md").read_text(), "NEW LICENSE")
+        self.assertNotEqual((self.dest / "LICENSE.upstream.md").read_text(encoding="utf-8"), "NEW LICENSE")
 
     def test_safe_update_and_unrelated_file_preserved(self):
         self.run_install()
@@ -99,6 +99,67 @@ class SharedSkillInstallTests(unittest.TestCase):
             self.run_install()
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_overlapping_install_and_uninstall_refused(self):
+        from unittest.mock import patch
+
+        write = installer.atomic_write
+        def overlap(path, data):
+            for uninstall in (True, False):
+                with self.assertRaisesRegex(ValueError, "locked"):
+                    self.run_install(uninstall=uninstall)
+            write(path, data)
+
+        with patch.object(installer, "atomic_write", overlap):
+            self.run_install()
+        self.assertEqual(self.run_install()["changed_files"], 0)
+
+    def test_receipt_failure_restores_managed_state(self):
+        from unittest.mock import patch
+
+        write = installer.atomic_write
+        def fail_receipt(path, data):
+            if path.suffix == ".json":
+                raise OSError("receipt unavailable")
+            write(path, data)
+
+        with patch.object(installer, "atomic_write", fail_receipt):
+            with self.assertRaisesRegex(OSError, "receipt unavailable"):
+                installer.install(ROOT, self.agents_home, skill="luna-continuous-learning")
+        self.assertFalse((self.agents_home / "skills/luna-continuous-learning").exists())
+        self.run_install()
+        original = (self.dest / "SKILL.md").read_bytes()
+        (self.source_skill / "SKILL.md").write_bytes(b"update")
+        with patch.object(installer, "atomic_write", fail_receipt):
+            with self.assertRaises(OSError):
+                self.run_install()
+        self.assertEqual((self.dest / "SKILL.md").read_bytes(), original)
+        unlink = Path.unlink
+        def fail_unlink(path):
+            if path.suffix == ".json":
+                raise OSError("receipt unavailable")
+            unlink(path)
+        with patch.object(Path, "unlink", fail_unlink):
+            with self.assertRaises(OSError):
+                self.run_install(uninstall=True)
+        self.assertEqual((self.dest / "SKILL.md").read_bytes(), original)
+        self.assertEqual(self.run_install()["changed_files"], 1)
+
+    def test_learning_rejects_linked_home_ancestor(self):
+        import os
+        import subprocess
+
+        outside = self.work / "outside"
+        outside.mkdir()
+        link = self.work / "alias"
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(outside)],
+                           check=True, capture_output=True)
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "symlinked"):
+            installer.install(ROOT, link / ".agents", skill="luna-continuous-learning")
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_manifest_uninstall_dry_run_preserves_files(self):
         self.run_install()
         result = self.run_install(uninstall=True, dry_run=True)
@@ -110,6 +171,27 @@ class SharedSkillInstallTests(unittest.TestCase):
         self.assertTrue(text.startswith("---\nname: prune-tests\ndescription:"))
         for phrase in ("AGENTS.md", "authentication", "security regression", "independent review"):
             self.assertIn(phrase, text)
+
+
+    def test_learning_install_preserves_existing_prune_tests(self):
+        self.run_install()
+        source = self.source / ".agents/skills/luna-continuous-learning"
+        source.mkdir(parents=True)
+        (source / "SKILL.md").write_bytes((ROOT / ".agents/skills/luna-continuous-learning/SKILL.md").read_bytes())
+        name = "luna-continuous-learning"
+        target = self.agents_home / "skills" / name / "SKILL.md"
+        self.assertEqual(self.run_install(skill=name, dry_run=True)["changed_files"], 1)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.run_install(skill=name)["changed_files"], 1)
+        self.assertEqual(target.read_bytes(), (source / "SKILL.md").read_bytes())
+        self.assertEqual(self.run_install(skill=name)["changed_files"], 0)
+        target.write_text("CUSTOM")
+        with self.assertRaisesRegex(ValueError, "modified"):
+            self.run_install(skill=name)
+        target.write_bytes((source / "SKILL.md").read_bytes())
+        self.run_install(skill=name, uninstall=True)
+        self.assertFalse(target.exists())
+        self.assertTrue((self.dest / "SKILL.md").exists())
 
 
 if __name__ == "__main__":

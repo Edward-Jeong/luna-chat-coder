@@ -10,6 +10,7 @@ Load only the policy relevant to the task:
 - Material UI/frontend work: `.agents/skills/luna-design-system/SKILL.md`. Read root `DESIGN.md`; create it from `templates/DESIGN.md` for a new/material surface when missing. Refine defaults from project evidence and apply Design Review.
 - Public web content intended for search discovery: `.agents/skills/luna-search-visibility/SKILL.md`. Exclude private/admin/internal/closed-network and backend/CLI-only surfaces; classify mixed routes separately. Never weaken private boundaries for discoverability.
 - Concrete security domain assessment or evidence/tool handoff: `.agents/skills/luna-security-ops/SKILL.md`. For requested implementation-artifact reverse analysis only, load `.agents/skills/luna-reverse-engineering/SKILL.md`; REA remains optional and is never installed or registered automatically.
+- Reusable feedback, repeated corrections, or instruction audits: `.agents/skills/luna-continuous-learning/SKILL.md`; use the existing owner and verify durable changes.
 - Explicit Luna health audit or `$doctor`: `.agents/skills/doctor/SKILL.md` on demand.
 - Explicit structured learning, quizzes, or mastery practice only: `.agents/skills/luna-socratic-tutor/SKILL.md`. Do not load for ordinary explanations, development, incident response, security assessment, or requirements grilling.
 
