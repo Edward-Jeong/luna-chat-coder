@@ -65,7 +65,7 @@ class SharedSkillInstallTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "modified"):
             self.run_install(uninstall=True)
         self.assertEqual((self.dest / "SKILL.md").read_text(), "CUSTOM")
-        self.assertNotEqual((self.dest / "LICENSE.upstream.md").read_text(), "NEW LICENSE")
+        self.assertNotEqual((self.dest / "LICENSE.upstream.md").read_text(encoding="utf-8"), "NEW LICENSE")
 
     def test_safe_update_and_unrelated_file_preserved(self):
         self.run_install()
@@ -97,6 +97,22 @@ class SharedSkillInstallTests(unittest.TestCase):
             self.skipTest("symlink creation restricted")
         with self.assertRaisesRegex(ValueError, "symlinked"):
             self.run_install()
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_learning_rejects_linked_home_ancestor(self):
+        import os
+        import subprocess
+
+        outside = self.work / "outside"
+        outside.mkdir()
+        link = self.work / "alias"
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(outside)],
+                           check=True, capture_output=True)
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "symlinked"):
+            installer.install(ROOT, link / ".agents", skill="luna-continuous-learning")
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_manifest_uninstall_dry_run_preserves_files(self):

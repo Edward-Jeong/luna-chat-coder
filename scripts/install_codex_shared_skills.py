@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 
@@ -38,9 +39,20 @@ def atomic_write(path: Path, data: bytes) -> None:
 
 
 def assert_not_link(*paths: Path) -> None:
-    for path in paths:
-        if path.is_symlink():
-            raise ValueError(f"refusing symlinked installation path: {path}")
+    checked = set()
+    for item in paths:
+        absolute = item.absolute()
+        for path in (*reversed(absolute.parents), absolute):
+            if path in checked:
+                continue
+            checked.add(path)
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if (stat.S_ISLNK(info.st_mode) or
+                    getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise ValueError(f"refusing symlinked installation path: {path}")
 
 
 def install(source_root: Path, agents_home: Path, *, dry_run: bool = False,
