@@ -59,6 +59,22 @@ def install(source_root: Path, agents_home: Path, *, dry_run: bool = False,
             uninstall: bool = False, skill: str = SKILL) -> dict:
     if skill not in SKILLS:
         raise ValueError("unknown shared skill")
+    if dry_run:
+        return _install(source_root, agents_home, dry_run, uninstall, skill)
+    lock = agents_home / f".{skill}.lock"
+    assert_not_link(lock)
+    try:
+        lock.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as exc:
+        raise ValueError(f"installation locked; inspect active operation before retry: {lock}") from exc
+    try:
+        return _install(source_root, agents_home, dry_run, uninstall, skill)
+    finally:
+        lock.rmdir()
+
+
+def _install(source_root: Path, agents_home: Path, dry_run: bool,
+             uninstall: bool, skill: str) -> dict:
     relative, owned_files = SKILLS[skill]
     source = source_root / relative
     destination = agents_home / "skills" / skill

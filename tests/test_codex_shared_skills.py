@@ -99,6 +99,20 @@ class SharedSkillInstallTests(unittest.TestCase):
             self.run_install()
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_overlapping_install_and_uninstall_refused(self):
+        from unittest.mock import patch
+
+        write = installer.atomic_write
+        def overlap(path, data):
+            for uninstall in (True, False):
+                with self.assertRaisesRegex(ValueError, "locked"):
+                    self.run_install(uninstall=uninstall)
+            write(path, data)
+
+        with patch.object(installer, "atomic_write", overlap):
+            self.run_install()
+        self.assertEqual(self.run_install()["changed_files"], 0)
+
     def test_receipt_failure_restores_managed_state(self):
         from unittest.mock import patch
 
