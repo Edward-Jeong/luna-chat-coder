@@ -99,6 +99,37 @@ class SharedSkillInstallTests(unittest.TestCase):
             self.run_install()
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_receipt_failure_restores_managed_state(self):
+        from unittest.mock import patch
+
+        write = installer.atomic_write
+        def fail_receipt(path, data):
+            if path.suffix == ".json":
+                raise OSError("receipt unavailable")
+            write(path, data)
+
+        with patch.object(installer, "atomic_write", fail_receipt):
+            with self.assertRaisesRegex(OSError, "receipt unavailable"):
+                installer.install(ROOT, self.agents_home, skill="luna-continuous-learning")
+        self.assertFalse((self.agents_home / "skills/luna-continuous-learning").exists())
+        self.run_install()
+        original = (self.dest / "SKILL.md").read_bytes()
+        (self.source_skill / "SKILL.md").write_bytes(b"update")
+        with patch.object(installer, "atomic_write", fail_receipt):
+            with self.assertRaises(OSError):
+                self.run_install()
+        self.assertEqual((self.dest / "SKILL.md").read_bytes(), original)
+        unlink = Path.unlink
+        def fail_unlink(path):
+            if path.suffix == ".json":
+                raise OSError("receipt unavailable")
+            unlink(path)
+        with patch.object(Path, "unlink", fail_unlink):
+            with self.assertRaises(OSError):
+                self.run_install(uninstall=True)
+        self.assertEqual((self.dest / "SKILL.md").read_bytes(), original)
+        self.assertEqual(self.run_install()["changed_files"], 1)
+
     def test_learning_rejects_linked_home_ancestor(self):
         import os
         import subprocess

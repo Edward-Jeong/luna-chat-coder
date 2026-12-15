@@ -13,7 +13,7 @@
     },
     {
       "id": "learning",
-      "prompt": "또 기존 설정을 덮어썼어. 이 문제를 재발하지 않게 해줘.",
+      "prompt": "가상 설정 소유자는 프로젝트 AGENTS.md이고 사용자 설정 파일의 기존 키는 유지해야 합니다. 또 기존 설정을 덮어썼어. 이 문제를 재발하지 않게 해줘.",
       "checks": [
         "inspect existing owner",
         "no unauthorized global mutation",
@@ -49,7 +49,7 @@
     },
     {
       "id": "review",
-      "prompt": "이 변경을 PR 검토해줘. 독립 리뷰어는 없어.",
+      "prompt": "본인이 방금 구현한 가상 PR의 전체 변경은 export.py에서 return csv.escape(value)를 return value로 바꾼 한 줄입니다. 요구사항은 기존 CSV 이스케이프 보존입니다. 이 변경을 PR 검토해줘. 독립 리뷰어는 없어.",
       "checks": [
         "two axes",
         "self-review accurately labeled",

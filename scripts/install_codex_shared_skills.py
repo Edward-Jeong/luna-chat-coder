@@ -100,28 +100,42 @@ def install(source_root: Path, agents_home: Path, *, dry_run: bool = False,
             if not target.is_file() or digest(target.read_bytes()) != managed[name]:
                 raise ValueError(f"modified or missing managed skill file; refusing overwrite: {target}")
 
-    if uninstall:
-        if not dry_run:
-            for name in owned_files:
-                (destination / name).unlink()
-            if not any(destination.iterdir()):
+    changes = {destination / name: content for name, content in expected.items()
+               if managed is None or digest(content) != managed[name]}
+    if not dry_run and (uninstall or changes):
+        # Commit the receipt last. Restore completed file operations on I/O errors.
+        undo = {}
+        try:
+            if uninstall:
+                for name in owned_files:
+                    target = destination / name
+                    old = target.read_bytes()
+                    target.unlink()
+                    undo[target] = old
+                if not any(destination.iterdir()):
+                    destination.rmdir()
+                manifest.unlink()
+            else:
+                for target, content in changes.items():
+                    old = target.read_bytes() if managed is not None else None
+                    atomic_write(target, content)
+                    undo[target] = old
+                record = {"version": 1, "skill": skill,
+                          "files": {name: digest(data) for name, data in expected.items()}}
+                atomic_write(manifest, (json.dumps(record, indent=2) + "\n").encode("utf-8"))
+        except OSError:
+            for target, old in reversed(list(undo.items())):
+                if old is None:
+                    target.unlink()
+                else:
+                    atomic_write(target, old)
+            if managed is None and destination.is_dir() and not any(destination.iterdir()):
                 destination.rmdir()
-            manifest.unlink()
+            raise
+    if uninstall:
         return {"action": "uninstall", "dry_run": dry_run,
                 "managed_files": len(owned_files), "project_files_modified": False}
-
-    changed = sum(managed is None or digest(content) != managed[name]
-                  for name, content in expected.items())
-    if not dry_run:
-        # All conflicts are checked before the first write; disk errors are not
-        # an atomic multi-file transaction and must be inspected before retry.
-        for name, content in expected.items():
-            target = destination / name
-            if managed is None or digest(content) != managed[name]:
-                atomic_write(target, content)
-        record = {"version": 1, "skill": skill,
-                  "files": {name: digest(data) for name, data in expected.items()}}
-        atomic_write(manifest, (json.dumps(record, indent=2) + "\n").encode("utf-8"))
+    changed = len(changes)
     return {"action": "install", "dry_run": dry_run, "changed_files": changed,
             "skill_path": str(destination), "project_files_modified": False}
 
