@@ -112,5 +112,26 @@ class SharedSkillInstallTests(unittest.TestCase):
             self.assertIn(phrase, text)
 
 
+    def test_learning_install_preserves_existing_prune_tests(self):
+        self.run_install()
+        source = self.source / ".agents/skills/luna-continuous-learning"
+        source.mkdir(parents=True)
+        (source / "SKILL.md").write_bytes((ROOT / ".agents/skills/luna-continuous-learning/SKILL.md").read_bytes())
+        name = "luna-continuous-learning"
+        target = self.agents_home / "skills" / name / "SKILL.md"
+        self.assertEqual(self.run_install(skill=name, dry_run=True)["changed_files"], 1)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.run_install(skill=name)["changed_files"], 1)
+        self.assertEqual(target.read_bytes(), (source / "SKILL.md").read_bytes())
+        self.assertEqual(self.run_install(skill=name)["changed_files"], 0)
+        target.write_text("CUSTOM")
+        with self.assertRaisesRegex(ValueError, "modified"):
+            self.run_install(skill=name)
+        target.write_bytes((source / "SKILL.md").read_bytes())
+        self.run_install(skill=name, uninstall=True)
+        self.assertFalse(target.exists())
+        self.assertTrue((self.dest / "SKILL.md").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

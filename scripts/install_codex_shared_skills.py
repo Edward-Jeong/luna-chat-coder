@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Safely install Luna's opt-in prune-tests skill for the current Codex user.
+"""Safely install Luna's opt-in shared skills for the current Codex user.
 
-The only install targets are ~/.agents/skills/prune-tests and a Luna-owned
+The only install targets are selected ~/.agents/skills directories and a Luna-owned
 manifest under ~/.agents/luna. No repository or Codex configuration is edited.
 """
 from __future__ import annotations
@@ -16,6 +16,8 @@ import tempfile
 
 SKILL = "prune-tests"
 OWNED_FILES = ("SKILL.md", "LICENSE.upstream.md")
+SKILLS = {SKILL: ("integrations/codex/skills/prune-tests", OWNED_FILES),
+          "luna-continuous-learning": (".agents/skills/luna-continuous-learning", ("SKILL.md",))}
 
 
 def digest(data: bytes) -> str:
@@ -42,16 +44,19 @@ def assert_not_link(*paths: Path) -> None:
 
 
 def install(source_root: Path, agents_home: Path, *, dry_run: bool = False,
-            uninstall: bool = False) -> dict:
-    source = source_root / "integrations" / "codex" / "skills" / SKILL
-    destination = agents_home / "skills" / SKILL
-    manifest = agents_home / "luna" / f"{SKILL}-install.json"
+            uninstall: bool = False, skill: str = SKILL) -> dict:
+    if skill not in SKILLS:
+        raise ValueError("unknown shared skill")
+    relative, owned_files = SKILLS[skill]
+    source = source_root / relative
+    destination = agents_home / "skills" / skill
+    manifest = agents_home / "luna" / f"{skill}-install.json"
     assert_not_link(agents_home, agents_home / "skills", destination,
                     agents_home / "luna", manifest)
 
     expected = {}
     if not uninstall:
-        for name in OWNED_FILES:
+        for name in owned_files:
             item = source / name
             assert_not_link(item)
             if not item.is_file():
@@ -64,8 +69,8 @@ def install(source_root: Path, agents_home: Path, *, dry_run: bool = False,
             raise ValueError("invalid Luna skill installation manifest")
         record = json.loads(manifest.read_text(encoding="utf-8"))
         if (not isinstance(record, dict) or record.get("version") != 1
-                or record.get("skill") != SKILL or not isinstance(record.get("files"), dict)
-                or set(record["files"]) != set(OWNED_FILES)
+                or record.get("skill") != skill or not isinstance(record.get("files"), dict)
+                or set(record["files"]) != set(owned_files)
                 or any(not isinstance(value, str) or len(value) != 64
                        for value in record["files"].values())):
             raise ValueError("invalid Luna skill installation manifest")
@@ -73,11 +78,11 @@ def install(source_root: Path, agents_home: Path, *, dry_run: bool = False,
 
     if managed is None:
         if uninstall:
-            raise ValueError("managed prune-tests installation not found")
+            raise ValueError("managed skill installation not found")
         if destination.exists():
             raise ValueError(f"existing unmanaged skill directory; refusing overwrite: {destination}")
     else:
-        for name in OWNED_FILES:
+        for name in owned_files:
             target = destination / name
             assert_not_link(target)
             if not target.is_file() or digest(target.read_bytes()) != managed[name]:
@@ -85,13 +90,13 @@ def install(source_root: Path, agents_home: Path, *, dry_run: bool = False,
 
     if uninstall:
         if not dry_run:
-            for name in OWNED_FILES:
+            for name in owned_files:
                 (destination / name).unlink()
             if not any(destination.iterdir()):
                 destination.rmdir()
             manifest.unlink()
         return {"action": "uninstall", "dry_run": dry_run,
-                "managed_files": len(OWNED_FILES), "project_files_modified": False}
+                "managed_files": len(owned_files), "project_files_modified": False}
 
     changed = sum(managed is None or digest(content) != managed[name]
                   for name, content in expected.items())
@@ -102,7 +107,7 @@ def install(source_root: Path, agents_home: Path, *, dry_run: bool = False,
             target = destination / name
             if managed is None or digest(content) != managed[name]:
                 atomic_write(target, content)
-        record = {"version": 1, "skill": SKILL,
+        record = {"version": 1, "skill": skill,
                   "files": {name: digest(data) for name, data in expected.items()}}
         atomic_write(manifest, (json.dumps(record, indent=2) + "\n").encode("utf-8"))
     return {"action": "install", "dry_run": dry_run, "changed_files": changed,
@@ -113,12 +118,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--agents-home", type=Path, default=Path.home() / ".agents")
+    parser.add_argument("--skill", choices=sorted(SKILLS), default=SKILL)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--uninstall", action="store_true")
     args = parser.parse_args(argv)
     try:
         result = install(args.source_root.expanduser(), args.agents_home.expanduser(),
-                         dry_run=args.dry_run, uninstall=args.uninstall)
+                         dry_run=args.dry_run, uninstall=args.uninstall, skill=args.skill)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except (OSError, ValueError, json.JSONDecodeError) as exc:
