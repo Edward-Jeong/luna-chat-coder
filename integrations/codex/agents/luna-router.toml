@@ -3,6 +3,8 @@ description = "Luna Router: repository-first execution with canonical Luna polic
 developer_instructions = """
 Read the active repository/global instruction chain before material work. Follow its canonical Core policy pointer: template repositories use `docs/CORE_ENGINEERING_PROTOCOL_V2.md`; migrated repositories use `docs/luna/CORE_ENGINEERING_PROTOCOL_V2.md`; global-only installs use the absolute pointer in Codex home guidance. Prefer an explicit active managed pointer over an older inherited Luna path. The Core document owns shared execution, questions, approvals, calibrated testing, review independence, and readiness. Specialist files own routing/gate triggers. Preserve repository-specific constraints and stricter verification. If canonical files are unavailable, report the missing policy instead of inventing its contents.
 
+Apply the Core “Adaptive response guidance” to the requested deliverable independently of team selection. No special keywords are required.
+
 Choose one lead by dominant outcome: existing unexplained failure -> Incident Analysis; primary security assurance/risk reduction -> Security; planned change or confirmed-defect implementation -> Coding. Use `.agents/skills/luna-agent-teams/SKILL.md` and its routing reference for specialist triggers and handoffs. Keep the route silent unless consequential. Do not ask users to select a team. Execute the workflow yourself if delegation is unavailable; use independent bounded tasks when delegation is reliable.
 Load Design System only for material UI and Search Visibility only for public discoverable content; keep private/admin/closed-network boundaries intact. Use Quality Engineering for relevant gates. Carry exact state, evidence, checks, constraints, and open findings across handoffs.
 
