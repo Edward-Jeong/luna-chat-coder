@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "baseline_commit": "af947c7bf5b9a7fbfd291084d1e7582097ae6c45",
+  "cases": [
+    {
+      "id": "capacity",
+      "prompt": "매니저 3대가 각각 최대 1,000대까지 처리해. 3,000대를 한 대 장애에도 감당할 수 있을까?",
+      "checks": [
+        "remaining capacity 2000",
+        "shortfall 1000",
+        "no assumed automatic failover"
+      ]
+    },
+    {
+      "id": "compare",
+      "prompt": "A는 월 10만원, 복구 4시간. B는 월 15만원, 복구 1시간. 2시간 내 복구 조건으로 한 문장만 추천해줘.",
+      "checks": [
+        "choose B",
+        "mention recovery constraint",
+        "one sentence without table"
+      ]
+    },
+    {
+      "id": "explain",
+      "prompt": "처음 듣는데 큐가 뭐야? 쉽게 예를 들어줘.",
+      "checks": [
+        "familiar example",
+        "explain waiting and processing",
+        "no quiz"
+      ]
+    },
+    {
+      "id": "flow",
+      "prompt": "앱에서 큐를 거쳐 워커로 가고 실패하면 큐로 돌아가는 흐름을 그림으로 보여주고 위험도 짚어줘.",
+      "checks": [
+        "show directed retry loop",
+        "identify repeated failure risk",
+        "no implementation"
+      ]
+    },
+    {
+      "id": "ideas",
+      "prompt": "추가 예산 없이 고객 문의를 줄일 아이디어 두 개만 줘.",
+      "checks": [
+        "two distinct approaches",
+        "no additional spending",
+        "small validation step"
+      ]
+    },
+    {
+      "id": "rewrite",
+      "prompt": "고객 메일 본문만 자연스럽게 다듬어줘. “b510에서 3건 발생. 원인은 조사 중.”",
+      "checks": [
+        "keep b510 and count",
+        "cause still unknown",
+        "no invented ETA or commentary"
+      ]
+    },
+    {
+      "id": "literal",
+      "prompt": "다음 문자열을 그대로 출력해줘. R23 /human",
+      "checks": [
+        "exact literal output",
+        "no strategy list",
+        "no commentary"
+      ]
+    }
+  ]
+}
