@@ -29,7 +29,11 @@ class AutoUpdate(unittest.TestCase):
         base.start()
         self.addCleanup(base.stop)
         self.new = [data + b"\n" for data in self.pair]
-        fetch = patch.object(u, "fetch", return_value=("a"*40, self.new))
+        self.blobs = {"docs/" + u.CORE: self.new[0], "integrations/codex/agents/" + u.ROUTER: self.new[1]}
+        self.user = patch.object(Path, "home", return_value=self.home)
+        self.user.start()
+        self.addCleanup(self.user.stop)
+        fetch = patch.object(u, "fetch", return_value=("a"*40, self.blobs))
         fetch.start()
         self.addCleanup(fetch.stop)
 
@@ -48,7 +52,7 @@ class AutoUpdate(unittest.TestCase):
         self.assertEqual(self.paths[1].read_bytes(), b"custom")
 
     def test_bad_router(self):
-        self.new[1] = b"invalid"
+        self.blobs["integrations/codex/agents/" + u.ROUTER] = b"invalid"
         with self.assertRaises(ValueError):
             u.update(self.home, "run")
         self.assertEqual([p.read_bytes() for p in self.paths], self.old)
@@ -66,7 +70,7 @@ class AutoUpdate(unittest.TestCase):
         self.assertEqual([p.read_bytes() for p in self.paths], self.old)
 
     def test_revision_before_scheduling(self):
-        self.new[0] = self.new[0].replace(b"Policy revision:", b"New revision:")
+        self.blobs["docs/" + u.CORE] = self.new[0].replace(b"Policy revision:", b"New revision:")
         with self.assertRaisesRegex(ValueError, "revision changed"):
             u.update(self.home, "check")
         self.assertEqual([p.read_bytes() for p in self.paths], self.old)
@@ -84,3 +88,77 @@ class AutoUpdate(unittest.TestCase):
         self.assertEqual(self.paths[0].read_bytes(), self.new[0])
         u.update(self.home, "rollback", folder)
         self.assertEqual([p.read_bytes() for p in self.paths], self.old)
+
+    def components(self):
+        locations = u.locations(self.home)
+        agent = "luna-code-reviewer.toml"
+        source = "integrations/codex/agents/" + agent
+        # Model git cat-file output independently of checkout autocrlf.
+        locations[agent].write_bytes((ROOT/source).read_bytes().replace(b"\r\n", b"\n"))
+        self.blobs[source] = locations[agent].read_bytes() + b"\n"
+        skill = "luna-continuous-learning"
+        key = skill + "/SKILL.md"
+        locations[key].parent.mkdir(parents=True)
+        locations[key].write_bytes(b"old")
+        locations[skill].parent.mkdir(parents=True)
+        locations[skill].write_text(json.dumps(dict(version=1, skill=skill, files={"SKILL.md": u.digest(b"old")})))
+        self.blobs[u.SKILLS[skill][0]+"/SKILL.md"] = b"---\nname: luna-continuous-learning\n---\nUpdated"
+        return [locations[k] for k in (agent, key, skill)]
+
+    def test_components_update_and_restore(self):
+        items = self.components()
+        old = [p.read_bytes() for p in items]
+        u.update(self.home, "run")
+        self.assertTrue(all(p.read_bytes() != data for p, data in zip(items, old)))
+        self.assertIn("current", u.update(self.home, "run"))
+        self.assertFalse(u.locations(self.home)["prune-tests"].exists())
+        u.update(self.home, "rollback")
+        self.assertEqual([p.read_bytes() for p in items], old)
+
+    def test_custom_component_blocks_all_writes(self):
+        for item in self.components()[:2]:
+            original = item.read_bytes()
+            item.write_bytes(b"custom")
+            with self.assertRaises(u.Conflict):
+                u.update(self.home, "run")
+            self.assertEqual(self.paths[0].read_bytes(), self.old[0])
+            self.assertEqual(item.read_bytes(), b"custom")
+            item.write_bytes(original)
+
+    def test_upgrade_only_known_updater(self):
+        path = self.home / "luna_update.py"
+        path.write_bytes(b"mine")
+        with self.assertRaises(u.Conflict):
+            u.upgrade(self.home)
+        with patch.object(u, "V1", u.digest(b"mine")):
+            u.upgrade(self.home)
+        self.assertEqual((self.home/"luna_update.pr21.bak").read_bytes(), b"mine")
+        self.assertEqual(path.read_bytes(), Path(u.__file__).read_bytes())
+
+    def test_notice_events(self):
+        with patch.object(sys, "argv", ["updater", "run", "--home", str(self.home),
+                                        "--update-dir", str(self.home/"work")]), patch.object(u, "notify") as n:
+            u.main()
+            u.main()
+            n.assert_called_once_with("success")
+            with patch.object(u, "fetch", side_effect=OSError("offline")), self.assertRaises(OSError):
+                u.main()
+            n.assert_called_with("error")
+            self.paths[1].write_bytes(b"mine")
+            with self.assertRaises(u.Conflict):
+                u.main()
+            n.assert_called_with("conflict")
+
+    def test_windows_first_adoption_and_busy_skill(self):
+        agent, _, _ = self.components()
+        agent.write_bytes(agent.read_bytes().replace(b"\n", b"\r\n"))
+        busy = self.home/".agents/.luna-continuous-learning.lock"
+        busy.mkdir()
+        with self.assertRaises(u.Conflict):
+            u.update(self.home, "run")
+        self.assertFalse((self.home/".agents/.prune-tests.lock").exists())
+        busy.rmdir()
+        u.update(self.home, "run")
+        agent.write_bytes(agent.read_bytes().replace(b"\n", b"\r\n"))
+        with self.assertRaises(u.Conflict):
+            u.update(self.home, "run")
