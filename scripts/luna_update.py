@@ -89,8 +89,8 @@ def guard(path):
             raise ValueError(f"Linked path: {item}")
 
 
-def update(home, mode):
-    folder = home / "luna" / "auto"
+def update(home, mode, folder=None):
+    folder = folder or home / "luna" / "auto"
     paths = [home / "luna" / CORE, home / "agents" / ROUTER,
              home / "luna" / LOCK, folder / "state.json"]
     for path in paths:
@@ -137,16 +137,17 @@ def update(home, mode):
     return f"Updated {sha}. Backup: {backup}"
 
 
-def schedule(home):
+def schedule(home, folder):
     if os.name != "nt":
         raise ValueError("Scheduling requires Windows")
-    target = home / "luna" / "auto" / "luna_update.py"
+    target = folder / "luna_update.py"
     source = Path(__file__).read_bytes()
     if target.exists() and target.read_bytes() != source:
         raise ValueError("Existing updater differs")
-    write(target, source)
+    if not target.exists():
+        write(target, source)
     command = subprocess.list2cmdline([sys.executable, "-I", str(target), "run",
-                                       "--home", str(home)])
+                                       "--home", str(home), "--update-dir", str(folder)])
     scheduler = Path(os.environ["SystemRoot"]) / "System32" / "schtasks.exe"
     subprocess.run([str(scheduler), "/Create", "/TN", TASK, "/SC", "DAILY",
                     "/ST", "09:30", "/IT", "/RL", "LIMITED", "/TR", command],
@@ -160,14 +161,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["install", "check", "run", "rollback"])
     parser.add_argument("--home", type=Path, default=os.getenv("CODEX_HOME") or Path.home()/".codex")
+    parser.add_argument("--update-dir", type=Path, default=Path(r"D:\Etc\Work\Luna-Update"),
+                        help="Updater program, log, state and backup directory")
     args = parser.parse_args()
     home = args.home.absolute()
-    folder = home / "luna" / "auto"
+    folder = args.update_dir.absolute()
     if not (home / "luna" / LOCK).is_file():
         raise SystemExit("PR20 global installation required")
     for name in ("update.lock", "update.log", "luna_update.py"):
         guard(folder / name)
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     with (folder / "update.lock").open("a+b") as handle:
         if os.name == "nt":
             import msvcrt
@@ -178,11 +181,11 @@ def main():
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         result = "Interrupted"
         try:
-            result = update(home, "check" if args.mode == "install" else args.mode)
+            result = update(home, "check" if args.mode == "install" else args.mode, folder)
             if args.mode == "install":
-                schedule(home)
+                schedule(home, folder)
                 if result.startswith("Update available"):
-                    result = update(home, "run")
+                    result = update(home, "run", folder)
         except Exception as exc:
             result = "ERROR " + str(exc)
             raise

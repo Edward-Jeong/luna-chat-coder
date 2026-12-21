@@ -70,3 +70,17 @@ class AutoUpdate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "revision changed"):
             u.update(self.home, "check")
         self.assertEqual([p.read_bytes() for p in self.paths], self.old)
+
+    def test_separate_program_and_policy_directories(self):
+        folder = self.home / "Work" / "Luna-Update"
+        with patch.object(sys, "argv", ["updater", "install", "--home", str(self.home),
+                                        "--update-dir", str(folder)]), patch.object(u, "schedule") as schedule:
+            u.main()
+            schedule.assert_called_once_with(self.home, folder)
+        self.assertTrue((folder/"update.log").exists())
+        state = json.loads((folder/"state.json").read_bytes())
+        self.assertTrue((folder/state["backup"]/u.CORE).is_file())
+        self.assertFalse((self.home/"luna/auto/state.json").exists())
+        self.assertEqual(self.paths[0].read_bytes(), self.new[0])
+        u.update(self.home, "rollback", folder)
+        self.assertEqual([p.read_bytes() for p in self.paths], self.old)
