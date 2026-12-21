@@ -1,5 +1,6 @@
-"""One-time Windows installer and updater for the PR20 global policy pair."""
+"""One-time Windows installer and updater for the managed Luna components."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -32,8 +33,94 @@ def write(path, data):
         Path(tmp.name).unlink(missing_ok=True)
 
 
+AGENTS = {
+    "luna-code-reviewer.toml": "0dd1ef9d7f0e23941bf3152bcf39179be5aaaecd85aaf864cb74c154d9a385de",
+    "luna-coding-team.toml": "be3bfbe16203da452097dae89ddd44e694b1bad17691b252e4415e1891ec3766",
+    "luna-design-reviewer.toml": "fcbaa790c7ad800edd9a4ce113749ab561c6b98ae01024cbf781b7eec8e6a3d8",
+    "luna-incident-analysis-team.toml": "5914248d2c04b0e701d134035e19c5dd0430da5607bc124a08a4755969b8f785",
+    "luna-reverse-engineer.toml": "54fbfd61b5628d5dc8cae983d60af3ffe8ef6a16b36ea650b7df9212f4caae93",
+    "luna-security-team.toml": "ac36475e3f6d7cedd49b195d168d27e65c6de4131805edaef8472447385ab190",
+ }
+SKILLS = {
+    "prune-tests": ("integrations/codex/skills/prune-tests", ("SKILL.md", "LICENSE.upstream.md")),
+    "luna-continuous-learning": (".agents/skills/luna-continuous-learning", ("SKILL.md",)),
+}
+
+
+class Conflict(ValueError):
+    pass
+
+
+def locations(home):
+    items = {name: home / "agents" / name for name in AGENTS}
+    root = Path.home() / ".agents"
+    for skill, (_, files) in SKILLS.items():
+        items[skill] = root / "luna" / (skill + "-install.json")
+        for name in files:
+            items[skill + "/" + name] = root / "skills" / skill / name
+    return items
+
+
+def extras(home, state, blobs):
+    import tomllib
+    paths = locations(home)
+    changes = {}
+    hashes = dict(state.get("agents", {}))
+    for name, baseline in AGENTS.items():
+        path = paths[name]
+        guard(path)
+        if not path.exists():
+            continue
+        before = path.read_bytes()
+        after = blobs["integrations/codex/agents/" + name]
+        if before == after:
+            hashes[name] = digest(before)
+            continue
+        matches_release = name not in hashes and digest(before.replace(b"\r\n", b"\n")) == baseline
+        if not matches_release and digest(before) != hashes.get(name, baseline):
+            raise Conflict(f"Custom agent preserved: {name}")
+        candidate = tomllib.loads(after.decode())
+        if (candidate.get("name") != tomllib.loads(before.decode())["name"] or
+                not candidate.get("developer_instructions") or
+                set(candidate) - {"name", "description", "developer_instructions"}):
+            raise Conflict(f"Review agent changes: {name}")
+        changes[name] = (before, after)
+        hashes[name] = digest(after)
+    for skill, (source, files) in SKILLS.items():
+        receipt = paths[skill]
+        guard(receipt)
+        if not receipt.exists():
+            continue
+        raw = receipt.read_bytes()
+        record = json.loads(raw)
+        if (record.get("version") != 1 or record.get("skill") != skill or
+                set(record.get("files", {})) != set(files)):
+            raise Conflict(f"Unexpected receipt: {skill}")
+        changed = False
+        for name in files:
+            key = skill + "/" + name
+            path = paths[key]
+            guard(path)
+            if not path.is_file():
+                raise Conflict(f"Missing skill file: {key}")
+            before = path.read_bytes()
+            if digest(before) != record["files"][name]:
+                raise Conflict(f"Custom skill preserved: {key}")
+            after = blobs[source + "/" + name]
+            if not after.strip() or (name == "SKILL.md" and
+                    "name: " + skill not in after.decode().splitlines()[:6]):
+                raise Conflict(f"Review skill changes: {key}")
+            if before != after:
+                changes[key] = (before, after)
+                record["files"][name] = digest(after)
+                changed = True
+        if changed:
+            changes[skill] = (raw, json.dumps(record, indent=2).encode())
+    return changes, hashes
+
+
 def fetch():
-    # Read two blobs from a single commit. Never check out or execute remote code.
+    # Read allowlisted blobs from a single commit. Never check out or execute remote code.
     with tempfile.TemporaryDirectory() as folder:
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never")
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"):
@@ -46,8 +133,11 @@ def fetch():
         git("init", "--bare", "--template=")
         git("fetch", "--no-tags", "--depth=1", URL, "refs/heads/main")
         sha = git("rev-parse", "FETCH_HEAD").decode().strip()
-        return sha, [git("cat-file", "blob", sha + ":" + path) for path in
-                     ("docs/" + CORE, "integrations/codex/agents/" + ROUTER)]
+        sources = ["docs/" + CORE, "integrations/codex/agents/" + ROUTER]
+        sources.extend("integrations/codex/agents/" + name for name in AGENTS)
+        sources.extend(source + "/" + name for source, files in SKILLS.values() for name in files)
+        return sha, {path: git("cat-file", "blob", sha + ":" + path) for path in sources}
+
 
 
 def validate(pair):
@@ -90,6 +180,22 @@ def guard(path):
 
 
 def update(home, mode, folder=None):
+    with ExitStack() as locks:
+        root = Path.home() / ".agents"
+        guard(root)
+        if root.is_dir():
+            for skill in SKILLS:
+                lock = root / f".{skill}.lock"
+                guard(lock)
+                try:
+                    lock.mkdir()
+                except FileExistsError as exc:
+                    raise Conflict(f"Skill installer busy: {skill}") from exc
+                locks.callback(lock.rmdir)
+        return update_locked(home, mode, folder)
+
+
+def update_locked(home, mode, folder):
     folder = folder or home / "luna" / "auto"
     paths = [home / "luna" / CORE, home / "agents" / ROUTER,
              home / "luna" / LOCK, folder / "state.json"]
@@ -102,22 +208,38 @@ def update(home, mode, folder=None):
     if (lock.get("source") != SOURCE or lock.get("sha256") != hashes[0] or
             hashes != state["hashes"] or
             (old[3] and digest(old[2]) != state["lock"])):
-        raise ValueError("Local changes or unknown installation. No overwrite.")
+        raise Conflict("Local changes or unknown installation. No overwrite.")
     if mode == "rollback":
         name = state.get("backup", "")
         if not name.isdigit():
             raise ValueError("No previous version")
         backup = folder / name
+        for path in paths[:3]:
+            guard(backup / path.name)
         previous = [(backup / p.name).read_bytes() for p in paths[:3]]
         if list(map(digest, previous)) != state["previous"]:
             raise ValueError("Backup mismatch")
         validate(previous[:2])
         restored = dict(hashes=state["previous"][:2], lock=digest(previous[2]))
-        transaction(paths, old, previous + [json.dumps(restored).encode()])
+        restored["agents"] = state.get("previous_agents", {})
+        targets = locations(home)
+        recovery = []
+        for key, (prior, current) in state.get("extra", {}).items():
+            path = targets[key]
+            guard(path)
+            saved = backup / digest(key.encode())
+            guard(saved)
+            existing, original = path.read_bytes(), saved.read_bytes()
+            if digest(existing) != current or digest(original) != prior:
+                raise Conflict(f"Rollback conflict: {key}")
+            recovery.append((path, existing, original))
+        commit(paths, old, previous, restored, recovery)
         return "Restored previous files. Disable schedule to stay on this version."
-    sha, pair = fetch()
+    sha, blobs = fetch()
+    pair = [blobs["docs/" + CORE], blobs["integrations/codex/agents/" + ROUTER]]
+    changes, hashes = extras(home, state, blobs)
     validate(pair)
-    if pair == old[:2]:
+    if pair == old[:2] and not changes:
         return "Already current " + sha
     # Revision belongs to the managed AGENTS block. Require migration for new formats.
     if "Policy revision: " + lock["revision"] + " (" not in pair[0].decode():
@@ -133,8 +255,21 @@ def update(home, mode, folder=None):
     metadata = (json.dumps(lock, indent=2) + "\n").encode()
     new = dict(commit=sha, hashes=list(map(digest, pair)), lock=digest(metadata),
                backup=backup.name, previous=list(map(digest, old[:3])))
-    transaction(paths, old, pair + [metadata, json.dumps(new).encode()])
+    new.update(agents=hashes, previous_agents=state.get("agents", {}), extra={})
+    targets = locations(home)
+    pending = []
+    for key, (before, after) in changes.items():
+        write(backup / digest(key.encode()), before)
+        new["extra"][key] = [digest(before), digest(after)]
+        pending.append((targets[key], before, after))
+    commit(paths, old, pair + [metadata], new, pending)
     return f"Updated {sha}. Backup: {backup}"
+
+
+def commit(paths, old, replacement, state, pending):
+    transaction(paths[:3] + [x[0] for x in pending] + paths[3:],
+                old[:3] + [x[1] for x in pending] + old[3:],
+                replacement + [x[2] for x in pending] + [json.dumps(state).encode()])
 
 
 def schedule(home, folder):
@@ -155,19 +290,62 @@ def schedule(home, folder):
     print("Registered", TASK)
 
 
+V1 = "9d9e523272c436db651a079a782e5bbae95c630ccd08e3d54d84d78a644889db"
+
+
+def upgrade(folder):
+    target = folder / "luna_update.py"
+    old = target.read_bytes()
+    source = Path(__file__).read_bytes()
+    if source == old:
+        return "Updater already installed"
+    if digest(old) != V1:
+        raise Conflict("Unknown updater preserved")
+    saved = folder / "luna_update.pr21.bak"
+    guard(saved)
+    if saved.exists() and saved.read_bytes() != old:
+        raise Conflict("Existing backup differs")
+    if not saved.exists():
+        write(saved, old)
+    transaction([target], [old], [source])
+    return "Updater upgraded"
+
+
+def notify(event):
+    if os.name != "nt":
+        return
+    messages = {"success": "업데이트 완료", "error": "업데이트 실패. update.log를 확인하세요.",
+                "conflict": "충돌로 적용 중단. 로컬 파일을 확인하세요.", "test": "알림 테스트"}
+    # Only fixed strings enter PowerShell. No repository content or exception text.
+    script = """
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$icon = New-Object System.Windows.Forms.NotifyIcon
+try {
+    $icon.Icon = [System.Drawing.SystemIcons]::Information
+    $icon.Visible = $true
+    $icon.ShowBalloonTip(5000, 'Luna', $env:LUNA_NOTICE, [System.Windows.Forms.ToolTipIcon]::Info)
+    Start-Sleep -Seconds 6
+} finally { $icon.Dispose() }
+"""
+    exe = Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
+    subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                    "-Command", script], env=dict(os.environ, LUNA_NOTICE=messages[event]),
+                   check=True, timeout=20, capture_output=True)
+
+
 def main():
     if sys.version_info < (3, 11):
         raise SystemExit("Python 3.11+ required")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["install", "check", "run", "rollback"])
+    parser.add_argument("mode", choices=["install", "check", "run", "rollback", "upgrade", "test-notice"])
     parser.add_argument("--home", type=Path, default=os.getenv("CODEX_HOME") or Path.home()/".codex")
     parser.add_argument("--update-dir", type=Path, default=Path(r"D:\Etc\Work\Luna-Update"),
                         help="Updater program, log, state and backup directory")
     args = parser.parse_args()
     home = args.home.absolute()
     folder = args.update_dir.absolute()
-    if not (home / "luna" / LOCK).is_file():
-        raise SystemExit("PR20 global installation required")
     for name in ("update.lock", "update.log", "luna_update.py"):
         guard(folder / name)
     folder.mkdir(parents=True, exist_ok=True)
@@ -179,19 +357,38 @@ def main():
         else:
             import fcntl
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        event = None
         result = "Interrupted"
         try:
-            result = update(home, "check" if args.mode == "install" else args.mode, folder)
+            if args.mode != "test-notice" and not (home / "luna" / LOCK).is_file():
+                raise Conflict("PR20 global installation required")
+            if args.mode == "test-notice":
+                result, event = "Notification test", "test"
+            elif args.mode == "upgrade":
+                update(home, "check", folder)
+                result = upgrade(folder)
+            else:
+                result = update(home, "check" if args.mode == "install" else args.mode, folder)
             if args.mode == "install":
                 schedule(home, folder)
                 if result.startswith("Update available"):
                     result = update(home, "run", folder)
+            if result.startswith(("Updated ", "Updater upgraded", "Restored ")):
+                event = "success"
         except Exception as exc:
-            result = "ERROR " + str(exc)
+            event = "conflict" if isinstance(exc, Conflict) else "error"
+            result = event.upper() + " " + str(exc)
             raise
         finally:
             with (folder / "update.log").open("a", encoding="utf-8") as log:
                 log.write(f"{time.ctime()} {args.mode} {result}\n")
+                if event:
+                    try:
+                        notify(event)
+                    except Exception as err:
+                        log.write(f"Notification failed: {type(err).__name__}\n")
+                        if event == "test":
+                            raise
         print(result)
 
 
