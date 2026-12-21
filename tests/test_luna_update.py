@@ -93,7 +93,8 @@ class AutoUpdate(unittest.TestCase):
         locations = u.locations(self.home)
         agent = "luna-code-reviewer.toml"
         source = "integrations/codex/agents/" + agent
-        locations[agent].write_bytes((ROOT/source).read_bytes())
+        # Model git cat-file output independently of checkout autocrlf.
+        locations[agent].write_bytes((ROOT/source).read_bytes().replace(b"\r\n", b"\n"))
         self.blobs[source] = locations[agent].read_bytes() + b"\n"
         skill = "luna-continuous-learning"
         key = skill + "/SKILL.md"
