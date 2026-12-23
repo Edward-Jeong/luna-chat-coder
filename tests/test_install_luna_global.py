@@ -40,7 +40,7 @@ class GlobalInstallTests(unittest.TestCase):
     def test_posix_script_and_dry_run(self):
         result = installer.install(self.source, self.home, "/usr/bin/python3", windows=False, dry_run=True)
         self.assertFalse((self.home / "luna").exists())
-        self.assertEqual(result["changed_files"], 3)
+        self.assertEqual(result["changed_files"], 4)
         installer.install(self.source, self.home, "/usr/bin/python3", windows=False)
         script = self.home / "luna" / "bin" / "luna"
         self.assertTrue(script.read_text().startswith("#!/bin/sh\nexec"))

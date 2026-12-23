@@ -16,7 +16,7 @@ import sys
 import tempfile
 
 
-RUNTIME = ("luna_workspace.py", "luna_model_router.py")
+RUNTIME = ("luna_workspace.py", "luna_model_router.py", "luna_usage_audit.py")
 
 
 def sha(data: bytes) -> str:

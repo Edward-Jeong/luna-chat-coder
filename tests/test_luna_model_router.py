@@ -16,6 +16,20 @@ spec.loader.exec_module(router)
 
 
 class DecisionTests(unittest.TestCase):
+    def test_bounded_requests_and_exceptions(self):
+        for task in ("취약점 공지 요약해줘", "장애 메일 초안 작성해줘", "전체 설계 문서 요약해줘"):
+            self.assertEqual(router.select_model(task)["model"], "gpt-6-luna")
+        self.assertEqual(router.select_model("README 오타 수정해줘")["model"], "gpt-6.1-terra")
+        self.assertEqual(router.task_kind("이게 맞는 말인가요?"), "routine")
+        for task in ("비인가 접근 차단 코드 수정", "미인가 요청 정책 수정", "인가요청 구현",
+                     "인가 정책 변경", "인증/인가 코드 수정", "취약점 공지 요약 및 영향 분석",
+                     "장애 메일 초안 작성 후 원인 분석", "인증 코드 및 README 오타 수정"):
+            self.assertEqual(router.select_model(task)["reasoning_effort"], "high", task)
+        self.assertEqual(router.select_model("전체 설계 문서 요약", risk="high")["model"], "gpt-6-astra")
+        self.assertEqual(router.select_model("요약", risk="critical")["model"], "gpt-6-astra")
+        self.assertEqual(router.select_model("취약점 공지 요약", kind="security")["kind"], "security")
+        self.assertEqual(router.select_model("README 오타 수정", files=2)["model"], "gpt-6.1-sol")
+
     def test_routine_summary_uses_luna(self):
         self.assertEqual(router.select_model("보고서 요약")["model"], "gpt-6-luna")
 
