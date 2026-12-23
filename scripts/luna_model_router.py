@@ -29,24 +29,39 @@ MODEL_BY_NAME = {row[0]: row for row in MODELS}
 REASONING = {"low", "medium", "high"}
 KINDS = ("routine", "coding", "incident", "security", "architecture", "reverse")
 FAILURES = ("none", "reasoning", "environment", "external", "unknown")
-DEFAULT_METRICS = Path.home() / ".codex" / "luna" / "usage.jsonl"
+DEFAULT_METRICS = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser() / "luna" / "usage.jsonl"
 
 PATTERNS = {
     "reverse": r"역공학|디컴파일|바이너리 분석|리버스 엔지니어링|reverse.engineer|decompil",
     "architecture": r"아키텍처|재설계|전체 구조|설계|architecture|refactor|migration|마이그레이션",
     "incident": r"장애|실패 원인|오류 분석|원인 분석|로그 분석|디버깅|incident|root cause|debug|outage|원인 추적",
-    "security": r"취약점|보안 진단|권한 상승|인증 우회|인증|인가|접근제어|침투|공격|exploit|vulnerability|security review|cve-|sast|authentication|authorization|\brbac\b|\boauth\b",
+    "security": r"취약점|보안 진단|권한 상승|인증 우회|인증|[비미]인가|인가요청|(?<![가-힣])인가(?!요|봐|싶)|접근제어|침투|공격|exploit|vulnerability|security review|cve-|sast|authentication|authorization|\brbac\b|\boauth\b",
     "coding": r"구현|개발|코드|수정|테스트|스크립트|기능 추가|만들어|구축|제작|생성|fix|implement|create|build|develop|code|test|patch|pull request|\bpr\b",
 }
 ROUTINE = re.compile(r"요약|정리|초안|번역|format|summari|draft|translate|리스트|목록", re.I)
 HEAVY = re.compile(r"복합|다중|전체|대규모|critical|high.risk|high severity|근본 원인|복잡|massive|cross.system", re.I)
 
 
-def task_kind(task: str, explicit: str | None = None) -> str:
+# Only downgrade narrowly scoped transformations. Topic words alone are
+# insufficient evidence of a diagnosis, change or review request.
+TEXT_ONLY = re.compile(
+    r"(?:이 |다음 |첨부된 |기존 )?(?:취약점|CVE(?:-\d+-\d+)?|장애|전체 설계|설계|인증|보안)"
+    r"\s*(?:공지(?:문)?|메일|문서|안내문|보고서|결과)(?:을|를|만)?\s*"
+    r"(?:요약|번역|초안(?:\s*작성)?)(?:만)?(?:\s*해\s*줘)?[.!]?", re.I)
+TYPO_ONLY = re.compile(
+    r"(?:README(?:\.md)?|문서|주석)(?:의|에서)?\s*(?:오타|맞춤법)(?:만|를)?\s*"
+    r"(?:수정|교정)(?:해\s*줘)?[.!]?", re.I)
+
+
+def task_kind(task: str, explicit: str | None = None, *, allow_text: bool = True) -> str:
     if explicit:
         if explicit not in KINDS:
             raise ValueError("invalid task kind")
         return explicit
+    if TYPO_ONLY.fullmatch(task.strip()):
+        return "coding"
+    if allow_text and TEXT_ONLY.fullmatch(task.strip()):
+        return "routine"
     for kind in ("reverse", "architecture", "incident", "security", "coding"):
         if re.search(PATTERNS[kind], task, re.I):
             return kind
@@ -87,10 +102,17 @@ def select_model(task: str, *, kind: str | None = None, risk: str = "auto", file
         raise ValueError("invalid risk, file count or retry count")
     if failure_reason not in FAILURES:
         raise ValueError("invalid failure reason")
-    category = task_kind(task, kind)
+    allow_text = risk == "auto" and files <= 1
+    category = task_kind(task, kind, allow_text=allow_text)
+    text_only = allow_text and not kind and TEXT_ONLY.fullmatch(task.strip())
     reasons = [f"kind={category}"]
     explicit_high = risk in ("high", "critical")
-    complex_task = bool(HEAVY.search(task)) or files >= 12
+    complex_task = (not text_only and bool(HEAVY.search(task))) or files >= 12
+    if text_only:
+        reasons.append("bounded_text_only")
+    if category == "coding" and risk == "auto" and files <= 1 and TYPO_ONLY.fullmatch(task.strip()):
+        risk = "low"
+        reasons.append("bounded_typo")
     # An explicit critical/high-risk call raises the floor. Not every CVE mention needs Astra.
     if category == "routine":
         tier, effort = (0, "low") if ROUTINE.search(task) and len(task) < 400 and files <= 1 else (2, "medium")
@@ -107,7 +129,7 @@ def select_model(task: str, *, kind: str | None = None, risk: str = "auto", file
     if category in ("reverse", "architecture") and (complex_task or explicit_high):
         tier = 3
         reasons.append("high_stakes_specialist")
-    if risk == "critical" and category != "routine":
+    if risk == "critical":
         tier = 3
         reasons.append("critical_risk")
     elif explicit_high:
@@ -122,7 +144,7 @@ def select_model(task: str, *, kind: str | None = None, risk: str = "auto", file
     # Conservative, bounded adaptation: only verified outcomes; no automatic downgrades
     # for security/high-risk tasks and no use of unverified CLI exit codes as quality.
     samples = [r for r in (history or []) if r.get("kind") == category and r.get("model") == MODELS[tier][0]
-               and r.get("verification") in ("passed", "failed")]
+               and r.get("verification") in ("passed", "failed")][-32:]
     if adaptive and risk not in ("high", "critical") and len(samples) >= 8 and tier < 3:
         failed = [r for r in samples if r.get("verification") == "failed"]
         reasoning_failures = sum(r.get("failure_reason") == "reasoning" for r in failed)
@@ -259,6 +281,7 @@ def cli(argv: list[str] | None = None) -> int:
         print(json.dumps({"decision": decision}, ensure_ascii=True), file=sys.stderr)
         run_id = str(uuid.uuid4())
         count = 0
+        incomplete = False
         totals = defaultdict(int)
         proc = subprocess.Popen(command, cwd=args.cwd, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
         assert proc.stdout is not None
@@ -270,6 +293,8 @@ def cli(argv: list[str] | None = None) -> int:
             if not isinstance(event, dict):
                 continue
             u = extract_usage(event)
+            if event.get("type") == "turn.completed" and u is None:
+                incomplete = True
             if u is not None:
                 count += 1
                 for key, value in u.items():
@@ -279,7 +304,7 @@ def cli(argv: list[str] | None = None) -> int:
                 if isinstance(item.get("text"), str):
                     print(item["text"], flush=True)
         exit_code = proc.wait()
-        usage = dict(totals) if count else None
+        usage = dict(totals) if count and not incomplete else None
         entry = {"event": "run", "run_id": run_id, "timestamp": datetime.now(timezone.utc).isoformat(),
                  "model": decision["model"], "reasoning_effort": decision["reasoning_effort"],
                  "kind": decision["kind"], "risk": decision["risk"], "route_reasons": decision["reasons"],

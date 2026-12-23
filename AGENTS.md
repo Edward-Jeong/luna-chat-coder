@@ -2,6 +2,8 @@
 
 For codebase Q&A, onboarding, plan-only requests, or material engineering work, read `docs/CORE_ENGINEERING_PROTOCOL_V2.md`. It is the canonical shared execution, review-independence, verification, approval, and readiness contract. Keep project-specific instructions alongside this entry point; preserve their technology choices, security boundaries, and stricter checks.
 
+Reuse unchanged policy and evidence within a session. Read only relevant sections of large files, narrow tool output, and pass specialists focused diffs and criteria. Recheck changed inputs and preserve required independent reviews.
+
 Load only the policy relevant to the task:
 
 - Repository development from a disposable chat sandbox: `.agents/skills/luna-chat-coder/SKILL.md` for exact source, execution, publication, and recovery.
@@ -20,4 +22,4 @@ For template-generated UI projects, instantiate root `DESIGN.md` during setup. E
 
 ## Optional cost-aware Codex main-model routing
 
-For optional automatic main-model selection before a new Codex CLI run, use python3 scripts/luna_model_router.py run TASK. See docs/MODEL_ROUTING.ko.md. It does not change an already-running Codex session and never replaces Luna team routing or verification policy. Do not claim verified success solely from a Codex process exit code.
+Use the installed `luna` CLI for per-turn selection or `python3 scripts/luna_model_router.py run TASK` for one run. See docs/MODEL_ROUTING.ko.md. Neither changes a running Codex app session or replaces team routing and verification. CLI exit alone is not verification.

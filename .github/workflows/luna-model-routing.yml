@@ -4,7 +4,13 @@ on:
   pull_request:
     paths:
       - 'scripts/luna_model_router.py'
+      - 'scripts/luna_workspace.py'
+      - 'scripts/luna_usage_audit.py'
+      - 'scripts/install_luna_global.py'
       - 'tests/test_luna_model_router.py'
+      - 'tests/test_luna_workspace.py'
+      - 'tests/test_luna_usage_audit.py'
+      - 'tests/test_install_luna_global.py'
       - 'docs/MODEL_ROUTING.ko.md'
       - '.github/workflows/luna-model-routing.yml'
   workflow_dispatch:
@@ -25,3 +31,6 @@ jobs:
           python-version: '3.11'
       - run: python -m py_compile scripts/luna_model_router.py
       - run: python -m unittest discover -s tests -p 'test_luna_model_router.py' -v
+      - run: python -m unittest discover -s tests -p 'test_luna_workspace.py' -v
+      - run: python -m unittest discover -s tests -p 'test_luna_usage_audit.py' -v
+      - run: python -m unittest discover -s tests -p 'test_install_luna_global.py' -v

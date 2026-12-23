@@ -92,7 +92,11 @@ def choose(task: str, session: dict, options: argparse.Namespace, history: list[
     # Do not inadvertently lower security posture within a continuing session.
     if risk == "auto" and session.get("risk") in ("high", "critical"):
         risk = session["risk"]
-    return routing.select_model(task, kind=options.kind, risk=risk, files=options.files,
+    kind = options.kind
+    if not kind and re.fullmatch(r"(?:Q[0-9]+\s*)?(?:계속|진행|이어서)(?:해\s*줘)?[.!]?", task.strip(), re.I):
+        if session.get("kind") in routing.KINDS:
+            kind = session["kind"]
+    return routing.select_model(task, kind=kind, risk=risk, files=options.files,
                                 failed_runs=options.failed_runs,
                                 failure_reason=options.failure_reason,
                                 history=history, adaptive=not invalid and not options.no_adaptive)
@@ -109,6 +113,30 @@ def command_for(task: str, decision: dict, thread_id: str | None, codex_binary: 
     return command
 
 
+def daily_usage(rows: list[dict], project_id: str) -> tuple[int, int]:
+    """UTC-day observed tokens, including cached input exactly once."""
+    today = datetime.now(timezone.utc).date()
+    total = missing = 0
+    for row in rows:
+        if row.get("project_id") != project_id:
+            continue
+        try:
+            stamp = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                raise ValueError
+        except (ValueError, KeyError, AttributeError, TypeError):
+            missing += 1
+            continue
+        if stamp.astimezone(timezone.utc).date() != today:
+            continue
+        usage = routing.extract_usage({"type": "turn.completed", "usage": row.get("usage")})
+        if usage is None:
+            missing += 1
+        else:
+            total += usage["input_tokens"] + usage["output_tokens"]
+    return total, missing
+
+
 def run_turn(task: str, project: Path, home: Path, metrics: Path,
              options: argparse.Namespace) -> int:
     if not task.strip():
@@ -119,7 +147,16 @@ def run_turn(task: str, project: Path, home: Path, metrics: Path,
         history, invalid = routing.parse_metrics(metrics)
         if invalid:
             print(f"[Luna] {invalid} damaged metric line(s); adaptive selection disabled", file=sys.stderr)
-        decision = choose(task, previous, options, history, invalid)
+        pid = project_key(project)
+        scoped = [r for r in history if r.get("project_id") == pid]
+        limit = getattr(options, "daily_tokens", None)
+        if limit is not None:
+            used, missing = daily_usage(scoped, project_key(project))
+            print(f"[Luna] UTC project tokens {used}/{limit}, unknown={missing + invalid}", file=sys.stderr)
+            if not (options.plan or options.dry_run) and (used >= limit or missing or invalid):
+                print("[Luna] No execution: budget reached or incomplete accounting", file=sys.stderr)
+                return 3
+        decision = choose(task, previous, options, scoped, invalid)
         command = command_for(task, decision, previous.get("thread_id"), options.codex_bin)
         label = decision["model"] + " / " + decision["reasoning_effort"]
         if options.plan or options.dry_run:
@@ -132,6 +169,7 @@ def run_turn(task: str, project: Path, home: Path, metrics: Path,
         started_thread = None
         usage = defaultdict(int)
         turns = 0
+        incomplete = False
         # Standard Codex invocation: project-scoped AGENTS.md / skills / sandbox / approvals
         # are discovered and enforced by Codex, not reimplemented or bypassed here.
         with subprocess.Popen(command, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -155,6 +193,8 @@ def run_turn(task: str, project: Path, home: Path, metrics: Path,
                     if isinstance(tid, str) and re.fullmatch(r"[A-Za-z0-9_-]{5,128}", tid):
                         started_thread = tid
                 token = routing.extract_usage(event)
+                if event.get("type") == "turn.completed" and token is None:
+                    incomplete = True
                 if token is not None:
                     turns += 1
                     for key, value in token.items():
@@ -170,17 +210,16 @@ def run_turn(task: str, project: Path, home: Path, metrics: Path,
                             escaped = item["text"].encode(encoding, errors="backslashreplace").decode(encoding)
                             print(escaped, flush=True)
             exit_code = process.wait()
-        if previous.get("thread_id") and started_thread and previous["thread_id"] != started_thread:
+        if exit_code != 0:
+            print("[Luna] Failed run; session pointer unchanged", file=sys.stderr)
+        elif previous.get("thread_id") and started_thread and previous["thread_id"] != started_thread:
             print("[Luna] Codex resumed an unexpected thread; preserving previous session pointer", file=sys.stderr)
-        elif started_thread:
-            write_session(path, {"thread_id": started_thread, "kind": decision["kind"],
+        elif started_thread or previous.get("thread_id"):
+            write_session(path, {"thread_id": started_thread or previous["thread_id"], "kind": decision["kind"],
                                  "risk": decision["risk"], "updated_at": datetime.now(timezone.utc).isoformat()})
-        elif previous.get("thread_id"):
-            # A CLI may omit thread.started on resume; do not discard known context.
-            pass
         else:
             print("[Luna] No thread ID reported: next request starts a new session", file=sys.stderr)
-        usage_dict = dict(usage) if turns else None
+        usage_dict = dict(usage) if turns and not incomplete else None
         entry = {"event": "run", "run_id": str(uuid.uuid4()),
                  "timestamp": datetime.now(timezone.utc).isoformat(),
                  "project_id": project_key(project), "source": "luna-workspace",
@@ -216,17 +255,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--files", type=int, default=0)
     parser.add_argument("--failed-runs", type=int, default=0)
     parser.add_argument("--failure-reason", default="unknown", choices=routing.FAILURES)
+    parser.add_argument("--usage", action="store_true", help="read-only 30-day local token audit")
+    parser.add_argument("--daily-tokens", type=int, help="stop before next project run at observed UTC-day threshold")
     parser.add_argument("--no-adaptive", action="store_true")
     parser.add_argument("--plan", action="store_true", help="show the model choice without executing")
     parser.add_argument("--dry-run", action="store_true", help="same as --plan")
     parser.add_argument("prompt", nargs="*", help="natural-language task; omit to enter chat mode")
     args = parser.parse_args(argv)
+    if args.daily_tokens is not None and args.daily_tokens <= 0:
+        parser.error("--daily-tokens must be positive")
     try:
         project = project_root(args.project)
         home = args.codex_home.expanduser().resolve()
         metrics = (args.metrics_file.expanduser().resolve() if args.metrics_file
                    else home / "luna" / "usage.jsonl")
         text = " ".join(args.prompt)
+        if args.usage:
+            if text:
+                parser.error("--usage does not accept a task")
+            from luna_usage_audit import audit
+            print(json.dumps(audit(home, 30, datetime.now(timezone.utc), metrics), indent=2))
+            return 0
         if text == "stats":
             return routing.cli(["--metrics-file", str(metrics), "report"])
         if text == "doctor":
@@ -269,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             result = run_turn(task, project, home, metrics, args)
             if result:
-                print(f"[Luna] Codex exit code {result}; no implicit model fallback", file=sys.stderr)
+                print(f"[Luna] Run status {result}; no implicit model fallback", file=sys.stderr)
     except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
         print(f"luna workspace: {error}", file=sys.stderr)
         return 2

@@ -98,6 +98,40 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual((project / "AGENTS.md").read_text(), "PROJECT-SPECIFIC-RULES\n")
             self.assertEqual((project / ".codex" / "config.toml").read_text(), 'sandbox_mode = "read-only"\n')
 
+    def test_followup_and_budget(self):
+        self.events = self.events_for("thread-001")
+        self.opts.daily_tokens = 28
+        self.assertEqual(self.call("취약점 분석"), 0)
+        self.events = self.events[1:]
+        self.assertEqual(self.call("Q1 진행해줘"), 0)
+        self.assertIn('model_reasoning_effort="high"', self.calls[-1][0])
+        self.assertEqual(self.call("다음 작업"), 3)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.call("새 작업", self.project2), 0)
+
+    def test_failed_resume_keeps_previous_classification(self):
+        self.events = self.events_for("thread-001")
+        self.assertEqual(self.call("취약점 분석"), 0)
+        self.events = []
+        self.return_code = 7
+        self.assertEqual(self.call("메일 요약"), 7)
+        self.return_code = 0
+        self.assertEqual(self.call("Q1 진행해줘"), 0)
+        self.assertIn('model_reasoning_effort="high"', self.calls[-1][0])
+
+    def test_partial_usage_is_unknown(self):
+        self.events = self.events_for("thread-missing") + [{"type": "turn.completed"}]
+        self.opts.daily_tokens = 1000
+        self.assertEqual(self.call("개발"), 0)
+        self.assertEqual(self.call("개발"), 3)
+
+    def test_unknown_usage_blocks_opt_in_only(self):
+        self.events = []
+        self.assertEqual(self.call("개발"), 0)
+        self.opts.daily_tokens = 100
+        self.assertEqual(self.call("개발"), 3)
+        self.assertEqual(len(self.calls), 1)
+
     def test_plan_no_codex_or_persistent_metrics(self):
         self.opts.plan = True
         result = self.call("로그 분석")
