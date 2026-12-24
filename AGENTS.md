@@ -22,4 +22,4 @@ For template-generated UI projects, instantiate root `DESIGN.md` during setup. E
 
 ## Optional cost-aware Codex main-model routing
 
-Use the installed `luna` CLI for per-turn selection or `python3 scripts/luna_model_router.py run TASK` for one run. See docs/MODEL_ROUTING.ko.md. Neither changes a running Codex app session or replaces team routing and verification. CLI exit alone is not verification.
+Use the installed `luna` CLI for per-turn selection or `python3 scripts/luna_model_router.py run TASK` for one run. See docs/MODEL_ROUTING.ko.md. Neither changes a running Codex app main model or replaces team routing and verification. For optional ordinary Codex app input, use the UserPromptSubmit integration in docs/GLOBAL_CODEX_ROUTER.ko.md; it provides a routing hint for native subagents only when delegation is otherwise warranted. CLI exit alone is not verification.

@@ -6,7 +6,7 @@
 
 `luna`는 사용자 요청을 받아 **각 실행 전에** 기존 Luna Model Router로 `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra` 중 하나와 reasoning 수준을 선택합니다. 실행 중 모델을 임의로 교체하지 않습니다. `codex exec --json`의 `thread.started` 식별자를 프로젝트별로 보존하며, 후속 자연어 입력은 `codex exec resume SESSION_ID`로 이어갑니다. 서로 다른 프로젝트 간 대화는 공유하지 않습니다.
 
-**주의: 기존 Codex 데스크톱 앱/IDE 입력창을 직접 사용하는 경우 자동 모델 선택이 적용되지 않습니다.** Codex의 `PreModelRequest`·`UserPromptSubmit` 훅은 메인 모델을 직접 변경할 수 없습니다. 이 기능은 별도로 실행하는 `luna` 터미널 대화/명령에만 적용됩니다. 공식 문서: <https://learn.chatgpt.com/docs/hooks>, <https://learn.chatgpt.com/docs/cli/reference>.
+**기존 Codex 데스크톱 앱의 메인 모델 자동 전환은 지원하지 않습니다.** 메인 모델 실행 전 선택은 별도 `luna` 실행기만 지원합니다. 대신 선택형 [앱 자연어 입력 연동](#codex-앱-자연어-입력-연동-선택형)을 활성화하면 일반 입력마다 동일한 분배 규칙의 판단을 Codex에 전달할 수 있습니다.
 
 ## Windows PC에 한 번 설치
 
@@ -53,6 +53,76 @@ luna --risk critical "인증 우회 취약점을 수정해 줘"
 ```
 
 모델 선택만 확인하는 `--plan`은 Codex를 실행하지 않아 토큰을 사용하지 않습니다. `luna doctor`는 Codex CLI 경로, 프로젝트, 세션 보유 여부를 보여줍니다. `luna new` 또는 대화 중 `:new`는 **Luna의 후속 대화 포인터만 초기화**하며 Codex 원본 대화 기록은 지우지 않습니다. `:exit`로 종료합니다.
+
+## Codex 앱 자연어 입력 연동 (선택형)
+
+기존 Codex 앱에서 별도 `luna` 명령 없이 사용하려면 **한 번만** 사용자 범위의 `UserPromptSubmit` 훅을 등록합니다. 훅은 현재 자연어 요청을 표준 입력으로 받아 동일한 `select_model()` 규칙으로 분류하고, 모델/추론 수준/업무 유형을 추가 컨텍스트로 전달합니다. 다른 Codex 프로세스나 API를 실행하지 않습니다.
+
+### 등록 방법
+
+1. 위 전역 실행기 설치/갱신을 먼저 수행합니다. 훅은 설치된 `$CODEX_HOME/luna/runtime/luna_model_router.py`를 재사용합니다. 예약 정책 업데이트만으로는 실행 파일이 갱신되지 않습니다.
+2. 다음 예제를 참고해 `$CODEX_HOME/hooks.json`에 한 개의 훅을 등록합니다. 기본 경로는 Windows의 `%USERPROFILE%\.codex\hooks.json`, macOS/Linux의 `~/.codex/hooks.json`입니다. 기존 파일이 있는 경우 백업한 뒤 **기존 객체의 `hooks.UserPromptSubmit` 배열에 해당 그룹만 추가**합니다. 같은 훅을 중복 등록하지 말고, `config.toml`에서 이미 훅을 관리한다면 그 형식을 유지합니다. 설치기는 훅 설정을 자동 수정하지 않습니다.
+3. 예제 경로를 실제 Python 실행 파일과 설치된 라우터의 절대 경로로 바꿉니다. Windows PowerShell에서는 작은따옴표와 호출 연산자 `&`를 사용합니다. 작은따옴표가 경로에 있다면 두 개로 이스케이프합니다. JSON 문자열 내부의 백슬래시는 두 개로 작성합니다.
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I -B '/home/USER/.codex/luna/runtime/luna_model_router.py' app-hook",
+            "commandWindows": "& 'C:\\Python\\python.exe' -I -B 'C:\\Users\\USER\\.codex\\luna\\runtime\\luna_model_router.py' app-hook",
+            "timeout": 5,
+            "statusMessage": "Luna model routing"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+4. Codex 앱을 새로 열고 composer의 **Review hooks** 또는 **Settings > Hooks**에서 실제 명령과 파일 위치를 검토하고 신뢰합니다. 기존 신뢰·권한·샌드박스 설정을 해제하지 않습니다. 이 기능은 사용자 로컬 훅을 지원하는 환경에 한정되며, 일반 CLI 입력에도 같은 사용자 훅이 적용될 수 있습니다.
+
+### 동작과 확인
+
+| 앱에 입력할 일반 요청 | 분배 판단 (메인 모델 변경 아님) |
+|---|---|
+| 취약점 공지 요약해줘 | gpt-6-luna / low |
+| README 오타 수정해줘 | gpt-6.1-terra / medium |
+| 신규 기능 개발 및 테스트 | gpt-6.1-sol / medium |
+| 장애 원인 분석 | gpt-6.1-sol / high |
+| 전체 시스템 설계 | gpt-6-astra / high |
+
+- **메인 모델은 앱에서 선택한 그대로 유지됩니다.** 분배 판단을 참고하며, 독립 작업이나 필수 리뷰처럼 원래 위임이 필요한 경우에만 해당 작업에 적합하고 가용한 모델/추론 수준을 네이티브 서브에이전트의 지원되는 설정으로 적용합니다. 역할별 고정 모델과 명시적 사용자 선택을 우선하고, 작은 요청을 모델 변경 목적으로 별도 에이전트에 보내지 않습니다. 서브에이전트가 지원되지 않으면 기존 방식으로 수행합니다.
+- 문구 기반 최초 판단이므로 대화 맥락, 실제 파일 수, 위험도, 검증된 프로젝트 이력에 따른 자동 보정까지는 지원하지 않습니다. “Q1 진행해줘”와 같은 후속 요청은 기존 맥락을 우선합니다. 실제 서브에이전트 실행 모델이나 토큰 절감은 이 판단만으로 입증되지 않습니다.
+- 훅 stdin의 현재 원문은 메모리에서만 처리하고 출력하거나 저장하지 않습니다. 별도의 대화 기록, 계정정보, 사용량 파일은 읽지 않으며 입력에 포함된 경로나 세션 식별자도 재사용하지 않습니다. 훅은 앱 예산을 제한하거나 사용량을 기록하지 않습니다. 잘못된 입력은 아무 정책도 추가하지 않고 정상 입력을 계속 진행하도록 반환합니다.
+- 제거: 사용자가 추가한 해당 훅 그룹만 삭제한 다음 새 Codex 세션을 시작합니다. 전역 실행기 제거 전에 훅부터 제거하십시오. 기존 다른 훅·정책·세션·사용량은 유지합니다.
+
+### 사용자 환경 검증
+
+등록 전에 설치된 훅이 유효한 JSON을 출력하는지 확인합니다(모델 호출 없이 실행).
+
+Windows PowerShell:
+
+```powershell
+$homeDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { "$env:USERPROFILE\.codex" }
+'{"hook_event_name":"UserPromptSubmit","prompt":"Implement feature"}' |
+    python -I -B "$homeDir\luna\runtime\luna_model_router.py" app-hook
+```
+
+macOS/Linux:
+
+```bash
+printf '%s' '{"hook_event_name":"UserPromptSubmit","prompt":"Implement feature"}' |
+  python3 -I -B "${CODEX_HOME:-$HOME/.codex}/luna/runtime/luna_model_router.py" app-hook
+```
+
+반환값의 `hookSpecificOutput.hookEventName`이 `UserPromptSubmit`이고 `additionalContext`에 `gpt-6.1-sol, reasoning=medium`이 포함되어야 합니다. 이후 앱에서 훅 검토/신뢰를 완료하고 새 세션에서 위 일반 요청 중 하나를 입력합니다. 훅 실행 표시와 판단 내용을 확인하십시오. 실제 독립 위임이 정당한 작업에서만 서브에이전트의 실행 모델/추론 수준을 앱 기록으로 확인합니다. 현재 메인 모델은 변경되지 않아야 합니다. 실제 모델 이용·사용량 발생이 가능한 이 앱 검증은 로컬 JSON 테스트와 구분합니다.
+
+공식 문서: <https://learn.chatgpt.com/docs/hooks>, <https://learn.chatgpt.com/docs/agent-configuration/subagents>, <https://learn.chatgpt.com/docs/cli/reference>.
 
 ## 통합 사용량과 결과 기록
 
