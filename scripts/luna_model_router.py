@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import uuid
@@ -190,12 +191,19 @@ def extract_usage(event: dict) -> dict | None:
     return {"input_tokens": inp, "output_tokens": out, "cached_input_tokens": cache}
 
 
-def append_metric(path: Path, entry: dict) -> None:
+def append_metric(path: Path, entry: dict, *, private: bool = False) -> None:
     # Single OS append, no prompts, source code, logs, credentials, or raw trace.
+    if private:
+        private_path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     data = (json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    if private:
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags, 0o600)
     try:
+        if private:
+            private_regular_file(os.fstat(fd))
         if os.write(fd, data) != len(data):
             raise OSError("incomplete metrics write")
     finally:
@@ -220,15 +228,28 @@ def aggregate(rows: list[dict]) -> dict:
     return result
 
 
-def app_hook(payload: bytes) -> dict | None:
-    """Return advisory UserPromptSubmit context, never launch or modify Codex."""
-    if len(payload) > 128 * 1024:
+HOOK_INPUT_LIMIT = 128 * 1024
+OBSERVATION_FILE = "model_observations.jsonl"
+# Known local telemetry labels only. New/unsupported slugs remain unknown until reviewed.
+OBSERVED_MODELS = frozenset(MODEL_BY_NAME) | {"gpt-6-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"}
+
+
+def hook_event(payload: bytes, name: str) -> dict | None:
+    if len(payload) > HOOK_INPUT_LIMIT:
         return None
     try:
         event = json.loads(payload.decode("utf-8"))
     except (ValueError, RecursionError):
         return None
-    if not isinstance(event, dict) or event.get("hook_event_name") != "UserPromptSubmit":
+    if not isinstance(event, dict) or event.get("hook_event_name") != name:
+        return None
+    return event
+
+
+def app_hook(payload: bytes) -> dict | None:
+    """Return advisory UserPromptSubmit context, never launch or modify Codex."""
+    event = hook_event(payload, "UserPromptSubmit")
+    if event is None:
         return None
     prompt = event.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
@@ -250,6 +271,49 @@ def app_hook(payload: bytes) -> dict | None:
         "Do not claim that a recommendation is an executed model or verified usage."
     )
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}}
+
+
+def private_regular_file(info) -> None:
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("telemetry destination is not a single-link regular file")
+
+
+def private_path(path: Path) -> None:
+    # Do not write into a project-relative or linked destination (including junctions).
+    if not path.is_absolute() or (os.name == "nt" and str(path).startswith("\\\\")):
+        raise ValueError("telemetry destination must be an absolute local path")
+    for item in (path, *path.parents):
+        if item.is_symlink() or (item.exists() and getattr(item.lstat(), "st_file_attributes", 0) & 1024):
+            raise ValueError("linked telemetry destination")
+    if path.exists():
+        private_regular_file(path.lstat())
+
+
+def observed_model(value) -> str:
+    return value if isinstance(value, str) and value in OBSERVED_MODELS else "unknown"
+
+
+def model_observation(payload: bytes, path: Path) -> None:
+    """Opt-in PostModelRequest telemetry: retain only allowlisted local fields."""
+    event = hook_event(payload, "PostModelRequest")
+    if event is None or event.get("status") not in ("completed", "failed", "cancelled"):
+        return
+    raw_usage = event.get("token_usage")
+    usage = None
+    if isinstance(raw_usage, dict):
+        inp, out = raw_usage.get("input_tokens"), raw_usage.get("output_tokens")
+        if all(type(n) is int and 0 <= n <= 2**63 - 1 for n in (inp, out)):
+            # Cached/reasoning tokens are subsets, not additional usage.
+            usage = {"input_tokens": inp, "output_tokens": out}
+    agent = event.get("agent_id")
+    append_metric(path, {
+        "event": "model_request_observed",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "model": observed_model(event.get("model")),
+        "status": event["status"],
+        "agent_scope": "agent_reported" if isinstance(agent, str) and agent else "unspecified",
+        "usage": usage,
+    }, private=True)
 
 
 def cli(argv: list[str] | None = None) -> int:
@@ -280,16 +344,25 @@ def cli(argv: list[str] | None = None) -> int:
     p.add_argument("--failure-reason", choices=FAILURES, default="none")
     sub.add_parser("report")
     sub.add_parser("app-hook", help="read Codex UserPromptSubmit JSON from stdin; advisory only")
+    sub.add_parser("model-observation-hook", help="opt-in local PostModelRequest diagnostics")
     args = parser.parse_args(argv)
-    if args.command == "app-hook":
+    if args.command in ("app-hook", "model-observation-hook"):
         # Bound the input and fail open on unavailable or malformed hook data.
-        # Keep this path separate from run/record/report: no metrics or subprocesses.
+        # Keep these paths separate from run/record/report and never start a subprocess.
         try:
-            result = app_hook(sys.stdin.buffer.read(128 * 1024 + 1))
-        except OSError:
+            payload = sys.stdin.buffer.read(HOOK_INPUT_LIMIT + 1)
+            if args.command == "model-observation-hook":
+                # Independent explicit opt-in; app-hook itself remains read-only.
+                model_observation(payload, DEFAULT_METRICS.with_name(OBSERVATION_FILE))
+            else:
+                result = app_hook(payload)
+                if result is not None:
+                    print(json.dumps(result, ensure_ascii=True))
+        except (OSError, ValueError):
+            # Never echo exception paths or input data in the app diagnostic stream.
+            if args.command == "model-observation-hook":
+                print("Luna monitoring: local observation not recorded.", file=sys.stderr)
             return 0
-        if result is not None:
-            print(json.dumps(result, ensure_ascii=True))
         return 0
     try:
         rows, invalid = parse_metrics(args.metrics_file)
