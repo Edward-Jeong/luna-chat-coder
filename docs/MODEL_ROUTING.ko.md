@@ -77,3 +77,18 @@ python3 -m py_compile scripts/luna_model_router.py
 - Codex CLI의 `exec --json` 및 사용량 이벤트: https://developers.openai.com/blog/eval-skills
 - 모델 ID와 추론 수준: https://developers.openai.com/api/docs/models
 - API 표준 과금: https://developers.openai.com/api/docs/pricing
+
+### 데스크톱 입력과 주간 사용량 확인
+
+전역 런타임을 설치한 Windows PC에서 PowerShell로 다음 두 명령을 실행할 수 있습니다.
+
+```powershell
+$codexHomeDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
+$runtimeDir = Join-Path $codexHomeDir 'luna\runtime'
+'{"hook_event_name":"UserPromptSubmit","prompt":"README typo fix"}' | python -I "$runtimeDir\luna_model_router.py" desktop-hook
+python "$runtimeDir\luna_usage_audit.py" --monitor
+```
+
+첫 명령은 입력 처리를 단독으로 시험한다. 실제 앱 연동에는 호스트가 UserPromptSubmit 이벤트를 위 명령의 표준 입력으로 전달하고 additionalContext를 반영해야 한다. 설치만으로 훅을 등록하거나 실행 중인 모델을 변경하지 않는다. 하위 에이전트 입력, 불명확한 후속 요청, 1 MiB 초과 입력에는 빈 객체를 반환한다.
+
+두 번째 명령은 한국 시간 기준 오늘을 제외한 최근 7일과 직전 7일을 비교한다. 작업량과 누락 경고를 먼저 확인한다. 토큰 증감률로 비용 절감 효과를 확정할 수 없다.

@@ -75,8 +75,8 @@ def runtime_status(home: Path):
     return result
 
 
-def audit(home: Path, days: int, now: datetime, metrics: Path | None = None):
-    start = now - timedelta(days=days)
+def audit(home: Path, days: int, now: datetime, metrics: Path | None = None, *, windows=None):
+    start = windows[0].start if windows else now - timedelta(days=days)
     warnings = Counter()
     sessions = {k: defaultdict(Counter) for k in ("model", "project", "estimated_kind", "day_utc")}
     projects, seen, ids = {}, set(), set()
@@ -84,6 +84,7 @@ def audit(home: Path, days: int, now: datetime, metrics: Path | None = None):
         for path in sorted((home / folder).rglob("*.jsonl")):
             sid, previous = path.stem, (0, 0)
             model = project = kind = "unknown"
+            previous_cache, request = 0, 0
             for row in records(path, warnings):
                 p = row.get("payload")
                 if not isinstance(p, dict):
@@ -100,12 +101,14 @@ def audit(home: Path, days: int, now: datetime, metrics: Path | None = None):
                 if row.get("type") != "event_msg":
                     continue
                 if p.get("type") == "user_message":
+                    request += 1
                     msg = p.get("message")
                     kind = task_kind(msg) if isinstance(msg, str) and msg.strip() else "unknown"
                 if p.get("type") != "token_count":
                     continue
                 info = p.get("info")
-                current = tokens(info.get("total_token_usage")) if isinstance(info, dict) else None
+                totals = info.get("total_token_usage") if isinstance(info, dict) else None
+                current = tokens(totals)
                 if current is None:
                     warnings["missing_cumulative_counts"] += 1
                     continue
@@ -113,6 +116,11 @@ def audit(home: Path, days: int, now: datetime, metrics: Path | None = None):
                 # rate-limit notifications commonly carry identical totals.
                 delta = tuple(a - b for a, b in zip(current, previous))
                 previous = current
+                cache = totals.get("cached_input_tokens")
+                if type(cache) is not int or not 0 <= cache <= current[0]:
+                    cache = None
+                cached = cache - previous_cache if None not in (cache, previous_cache) else None
+                previous_cache = cache
                 if min(delta) < 0:
                     warnings["counter_resets_skipped"] += 1
                     continue
@@ -125,6 +133,10 @@ def audit(home: Path, days: int, now: datetime, metrics: Path | None = None):
                     continue
                 seen.add(key)
                 ids.add(sid)
+                if windows:
+                    window = windows[int(when >= windows[1].start)]
+                    window.observe(when, model, project, kind, (sid, request) if request else None,
+                                   delta, cached)
                 for axis, label in (("model", model), ("project", project), ("estimated_kind", kind),
                                     ("day_utc", when.date().isoformat())):
                     add(sessions[axis], label, delta)
@@ -144,6 +156,9 @@ def audit(home: Path, days: int, now: datetime, metrics: Path | None = None):
                 continue
             runs.add(rid)
             usage = tokens(row.get("usage"))
+            if windows:
+                window = windows[int(when >= windows[1].start)]
+                window.routed(row.get("exit_code"), usage)
             if usage is None:
                 warnings["runs_without_usage"] += 1
                 continue
@@ -158,11 +173,100 @@ def audit(home: Path, days: int, now: datetime, metrics: Path | None = None):
                     "Project = local cwd alias. Task kinds are estimates. Empty data means unknown."}
 
 
+KST = timezone(timedelta(hours=9))
+
+
+class Week:
+    """Keep only aggregates and local keys for counting distinct observed requests."""
+
+    def __init__(self, start):
+        self.start = start
+        self.models, self.projects = Counter(), Counter()
+        self.requests, self.days = set(), set()
+        self.inputs = self.outputs = self.cached = self.unattributed = 0
+        self.runs = self.failed = self.failed_tokens = self.unknown_exits = 0
+        self.routine_astra = 0
+
+    def observe(self, when, model, project, kind, request, delta, cached):
+        total = sum(delta)
+        self.days.add(when.astimezone(KST).date())
+        self.models[model] += total
+        self.projects[project] += total
+        self.inputs += delta[0]
+        self.outputs += delta[1]
+        if self.cached is None or cached is None or not 0 <= cached <= delta[0]:
+            self.cached = None
+        else:
+            self.cached += cached
+        if request:
+            self.requests.add(request)
+        else:
+            self.unattributed += total
+        if "astra" in model and kind == "routine":
+            self.routine_astra += total
+
+    def routed(self, exit_code, usage):
+        self.runs += 1
+        if type(exit_code) is not int:
+            self.unknown_exits += 1
+        elif exit_code:
+            self.failed += 1
+            if usage is None:
+                self.failed_tokens = None
+            elif self.failed_tokens is not None:
+                self.failed_tokens += sum(usage)
+
+    def summary(self):
+        total = self.inputs + self.outputs
+        per_request = total / len(self.requests) if self.requests and not self.unattributed else None
+        return {
+            "from_kst": self.start.date().isoformat(),
+            "through_kst": (self.start + timedelta(days=6)).date().isoformat(),
+            "active_days": len(self.days), "requests_with_usage": len(self.requests),
+            "input_tokens": self.inputs if total else None, "output_tokens": self.outputs if total else None,
+            "total_tokens": total or None, "cached_input_tokens": self.cached if total else None,
+            "tokens_per_request": round(per_request, 2) if per_request else None,
+            "by_model": self.models, "by_project": self.projects,
+            "signals": {
+                "tokens_without_user_event": self.unattributed if total else None,
+                "estimated_routine_astra_tokens": self.routine_astra if total else None,
+                "router_runs": self.runs, "unknown_exit_codes": self.unknown_exits,
+                "failed_router_runs": self.failed if self.runs else None,
+                "failed_router_tokens": self.failed_tokens if self.runs else None,
+            },
+        }
+
+
+def monitor(home: Path, now: datetime, metrics: Path | None = None):
+    """Compare complete Korea calendar days in one pass, sharing project aliases."""
+    end = now.astimezone(KST).replace(hour=0, minute=0, second=0, microsecond=0)
+    windows = [Week(end - timedelta(days=n)) for n in (14, 7)]
+    report = audit(home, 14, end - timedelta(microseconds=1), metrics, windows=windows)
+    previous, recent = [window.summary() for window in windows]
+    changes = {}
+    for key in ("total_tokens", "tokens_per_request"):
+        old, new = previous[key], recent[key]
+        changes[key] = round((new / old - 1) * 100, 2) if old and new is not None else None
+    return {
+        "schema": "luna.monitor.v1", "generated_at_utc": now.astimezone(timezone.utc).isoformat(),
+        "previous": previous, "recent": recent, "observed_change_pct": changes,
+        "router_file_found": report["router_file_found"], "warnings_all_files": report["warnings_all_files"],
+        "note": "Observed token changes, not causal savings or credits. Cache is included in input. "
+                "Compare cwd aliases only within this report. Requests with usage count once per week. "
+                "Routine includes unclassified tasks. Signals are leads only. Router data overlaps sessions. "
+                "Missing data is unknown. Check warnings and workload mix before interpreting trends.",
+    }
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--home", type=Path, default=Path(os.getenv("CODEX_HOME") or Path.home() / ".codex"))
-    parser.add_argument("--days", type=int, default=30)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--days", type=int, default=30)
+    group.add_argument("--monitor", action="store_true", help="compare the last two complete 7-day KST periods")
     args = parser.parse_args()
     if not 1 <= args.days <= 3650:
         parser.error("--days must be between 1 and 3650")
-    print(json.dumps(audit(args.home, args.days, datetime.now(timezone.utc)), indent=2, sort_keys=True))
+    now = datetime.now(timezone.utc)
+    result = monitor(args.home, now) if args.monitor else audit(args.home, args.days, now)
+    print(json.dumps(result, indent=2, sort_keys=True))

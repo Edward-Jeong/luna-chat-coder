@@ -184,5 +184,31 @@ class CliTests(unittest.TestCase):
         self.assertIn("adaptive routing disabled", self.cli("plan", "신규 기능 개발").stderr)
 
 
+
+class DesktopHookTests(unittest.TestCase):
+    def submit(self, payload):
+        result = subprocess.run([sys.executable, "-I", str(MOD), "desktop-hook"],
+                                input=payload, capture_output=True, check=True, timeout=10)
+        self.assertEqual(result.stderr, b"")
+        return json.loads(result.stdout)
+
+    def test_advisory_without_prompt(self):
+        payload = {"hook_event_name": "UserPromptSubmit", "prompt": "PRIVATE_654 장애 메일 초안 작성해줘"}
+        output = self.submit(json.dumps(payload, ensure_ascii=False).encode())
+        hint = output["hookSpecificOutput"]
+        self.assertEqual(hint["hookEventName"], "UserPromptSubmit")
+        self.assertIn("gpt-6.1-sol/high", hint["additionalContext"])
+        self.assertNotIn("PRIVATE_654", str(output))
+
+    def test_ignore_unusable_or_nested_events(self):
+        event = {"hook_event_name": "UserPromptSubmit", "prompt": "README 오타 수정해줘"}
+        raw = json.dumps(event).encode()
+        for payload in (b"{", b"\xff", raw.ljust(1048577),
+                        json.dumps(dict(event, agent_id="child")).encode(),
+                        json.dumps(dict(event, hook_event_name="Stop")).encode(),
+                        json.dumps(dict(event, prompt="이어서 진행해줘.")).encode()):
+            self.assertEqual(self.submit(payload), {})
+
+
 if __name__ == "__main__":
     unittest.main()

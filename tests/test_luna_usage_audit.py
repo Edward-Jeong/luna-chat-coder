@@ -32,9 +32,9 @@ class UsageAudit(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
 
-    def report(self):
+    def report(self, *args):
         before = {p: p.read_bytes() for p in self.home.rglob("*") if p.is_file()}
-        output = subprocess.check_output([sys.executable, "-B", str(SCRIPT), "--home", str(self.home)])
+        output = subprocess.check_output([sys.executable, "-B", str(SCRIPT), "--home", str(self.home), *args])
         self.assertNotIn(b"SECRET", output)
         self.assertEqual(before, {p: p.read_bytes() for p in self.home.rglob("*") if p.is_file()})
         return json.loads(output)
@@ -78,3 +78,45 @@ class UsageAudit(unittest.TestCase):
         self.assertFalse(report["router_file_found"])
         self.assertEqual(report["warnings_all_files"], {"invalid_lines": 1, "counter_resets_skipped": 1,
                                                        "missing_cumulative_counts": 1})
+
+    def test_monitor_complete_kst_weeks_cache_and_request_comparison(self):
+        end = datetime.now(timezone(timedelta(hours=9))).replace(hour=0, minute=0, second=0, microsecond=0)
+        prev, recent = end - timedelta(days=14), end - timedelta(days=7)
+        user = {"type": "user_message", "message": "SECRET 메일 요약"}
+        rows = [event(prev, {"id": "SECRET", "cwd": "SECRET"}, "session_meta"),
+                event(prev, {"model": "gpt-6-astra"}, "turn_context"),
+                counts(prev - timedelta(microseconds=1), 20, 2),
+                event(prev, user), counts(prev, 120, 12),
+                event(recent.astimezone(timezone.utc), user),
+                counts(recent, 140, 14), counts(recent + timedelta(days=1), 170, 17),
+                event(recent + timedelta(days=2), user), counts(end - timedelta(microseconds=1), 220, 22),
+                counts(end, 900, 99)]
+        self.write("sessions/s.jsonl", rows)
+        self.write("archived_sessions/duplicate.jsonl", rows)
+        self.write("luna/usage.jsonl", [{"event": "run", "run_id": "SECRET",
+                   "timestamp": recent.isoformat(), "exit_code": 7,
+                   "usage": {"input_tokens": 11, "output_tokens": 2}}])
+        result = self.report("--monitor")
+        self.assertEqual(result["schema"], "luna.monitor.v1")
+        self.assertEqual(result["previous"]["total_tokens"], 110)
+        current = result["recent"]
+        self.assertEqual(current["requests_with_usage"], 2)
+        self.assertEqual(current["cached_input_tokens"], 50)
+        self.assertEqual(current["by_project"], {"P001": 110})
+        self.assertEqual(current["by_model"], {"gpt-6-astra": 110})
+        self.assertEqual(current["signals"]["failed_router_tokens"], 13)
+        self.assertEqual(current["signals"]["estimated_routine_astra_tokens"], 110)
+        self.assertEqual(result["observed_change_pct"], {"tokens_per_request": -50, "total_tokens": 0})
+
+    def test_monitor_unknown_baseline_and_gaps(self):
+        t = self.t - timedelta(days=1)
+        row = counts(t, 90, 10)
+        del row["payload"]["info"]["total_token_usage"]["cached_input_tokens"]
+        self.write("sessions/simple.jsonl", [row])
+        report = self.report("--monitor")
+        self.assertIsNone(report["previous"]["total_tokens"])
+        self.assertIsNone(report["recent"]["tokens_per_request"])
+        self.assertIsNone(report["recent"]["cached_input_tokens"])
+        self.assertIsNone(report["observed_change_pct"]["total_tokens"])
+        self.assertIsNone(report["observed_change_pct"]["tokens_per_request"])
+        self.assertIsNone(report["recent"]["signals"]["failed_router_tokens"])
