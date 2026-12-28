@@ -220,6 +220,37 @@ def aggregate(rows: list[dict]) -> dict:
     return result
 
 
+def desktop_hook(stream):
+    """Untrusted input is only classified. No prompt or arbitrary text is echoed."""
+    try:
+        raw = stream.read(1048577)
+        if len(raw) > 1048576:
+            return {}
+        data = json.loads(raw)
+        if (not isinstance(data, dict) or data.get("hook_event_name") != "UserPromptSubmit"
+                or data.get("agent_id") or data.get("agent_type")):
+            return {}
+        task = data.get("prompt")
+        if not isinstance(task, str) or not task.strip():
+            return {}
+        decision = select_model(task, adaptive=False)
+    except (ValueError, RecursionError, UnicodeError):
+        return {}
+    if decision["kind"] == "routine" and decision["model"] == MODELS[2][0]:
+        # Ambiguous follow-ups need the native conversation, not a guessed route.
+        return {}
+    tier = decision["model"]
+    effort = decision["reasoning_effort"]
+    guidance = ("Stay focused; avoid optional delegation and broad reads."
+                if tier in (MODELS[0][0], MODELS[1][0]) else
+                "Scope evidence and verification to risk.")
+    hint = (f"Luna advisory ({decision['kind']}): {guidance} "
+            f"For already-required work of comparable scope, prefer {tier}/{effort} "
+            "where selectable. Preserve required checks and higher-risk context. "
+            "Do not spawn solely to switch models.")
+    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": hint}}
+
+
 def cli(argv: list[str] | None = None) -> int:
     # Older Windows terminals use legacy code pages; never crash while printing
     # Korean task descriptions or multilingual agent output.
@@ -247,7 +278,11 @@ def cli(argv: list[str] | None = None) -> int:
     p.add_argument("--verification", required=True, choices=("passed", "failed"))
     p.add_argument("--failure-reason", choices=FAILURES, default="none")
     sub.add_parser("report")
+    sub.add_parser("desktop-hook")
     args = parser.parse_args(argv)
+    if args.command == "desktop-hook":
+        print(json.dumps(desktop_hook(sys.stdin.buffer)))
+        return 0
     try:
         rows, invalid = parse_metrics(args.metrics_file)
         if args.command == "report":

@@ -198,6 +198,8 @@ Use the least reasoning effort that reliably matches task complexity when the ho
 - architecture, security boundaries, complex debugging, migrations, or ambiguous multi-system behavior: higher effort;
 - if complexity increases mid-task, raise reasoning effort without discarding completed work when the host supports configuration updates.
 
+For natural-language desktop requests, treat Luna route hints as advisory. Reuse the current conversation for ambiguous follow-ups. Answer simple transformations directly, avoid rereading unchanged sources, and reserve specialist work for independent or high-risk needs. For necessary delegated work, use the lowest-cost model that reliably meets that subtask's risk when the host permits selection. Do not launch a nested CLI or add agents to simulate a main-model change. User choices and mandatory reviews take precedence.
+
 Reasoning-control support is host-specific. Luna must not assume that every Codex or Agent Skills surface exposes model-level controls.
 
 ## 12. Verification discipline
