@@ -122,6 +122,59 @@ class CliTests(unittest.TestCase):
         return subprocess.run([sys.executable, str(MOD), "--metrics-file", str(self.metrics), *args],
                               capture_output=True, text=True)
 
+
+    def test_app_hook_matches_router_without_launch_or_retention(self):
+        # Hook payload fields are untrusted, including other metadata and the active model.
+        transcript = self.base / "transcript.jsonl"
+        transcript.write_text("TRANSCRIPT-SECRET", encoding="utf-8")
+        self.metrics.mkdir()  # Reading even this path would fail; hooks must not read metrics.
+        for prompt in ("취약점 공지 요약해줘", "README 오타 수정해줘", "신규 기능 개발 및 테스트",
+                       "장애 원인 분석", "전체 시스템 설계", "복잡한 역공학",
+                       "Implement feature ; & SECRET-PROMPT"):
+            with self.subTest(prompt=prompt):
+                payload = {"hook_event_name": "UserPromptSubmit", "prompt": prompt,
+                           "model": "MODEL-INJECTION", "cwd": "PRIVATE-PROJECT",
+                           "transcript_path": str(transcript), "session_id": "PRIVATE-SESSION"}
+                result = self.app_hook(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, b"")
+                output = json.loads(result.stdout)
+                self.assertEqual(set(output), {"hookSpecificOutput"})
+                hook = output["hookSpecificOutput"]
+                self.assertEqual(hook["hookEventName"], "UserPromptSubmit")
+                context = hook["additionalContext"]
+                expected = router.select_model(prompt, adaptive=False)
+                self.assertIn(expected["model"], context)
+                self.assertIn("reasoning=" + expected["reasoning_effort"], context)
+                self.assertIn("kind=" + expected["kind"], context)
+                self.assertIn("main model", context)
+                self.assertIn("native subagent", context)
+                self.assertIn("only", context)
+                for secret in ("SECRET-PROMPT", "MODEL-INJECTION", "PRIVATE-PROJECT",
+                               "PRIVATE-SESSION", str(transcript), "TRANSCRIPT-SECRET"):
+                    self.assertNotIn(secret, context)
+        self.assertEqual(list(self.metrics.iterdir()), [])
+        self.assertEqual(transcript.read_text(encoding="utf-8"), "TRANSCRIPT-SECRET")
+
+    def app_hook(self, payload):
+        return subprocess.run([sys.executable, "-I", "-B", str(MOD), "--metrics-file",
+                               str(self.metrics), "app-hook"], input=payload,
+                              cwd=self.base, capture_output=True, timeout=5)
+
+    def test_app_hook_ignores_invalid_inputs_without_blocking_turn(self):
+        for payload in (b"", b"{", b"\xff", b"[]", b"null", b'{"prompt":"report"}',
+                        b'{"hook_event_name":"Stop","prompt":"report"}',
+                        b'{"hook_event_name":"UserPromptSubmit","prompt":12}',
+                        b'{"hook_event_name":"UserPromptSubmit","prompt":" "}',
+                        b'[' * 2000 + b']' * 2000,
+                        b' ' * (128 * 1024 + 1)):
+            with self.subTest(payload=payload[:40]):
+                result = self.app_hook(payload)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(result.stderr, b"")
+        self.assertFalse(self.metrics.exists())
+
     def test_plan_and_dry_run_no_metrics(self):
         result = self.cli("plan", "비정상 패키지 업데이트 실패 원인 분석")
         self.assertEqual(result.returncode, 0, result.stderr)

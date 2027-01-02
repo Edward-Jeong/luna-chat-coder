@@ -1,4 +1,7 @@
 """Cross-platform, reversible user-wide Luna installation contract."""
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 import tempfile
@@ -46,6 +49,22 @@ class GlobalInstallTests(unittest.TestCase):
         self.assertTrue(script.read_text().startswith("#!/bin/sh\nexec"))
         if sys.platform != "win32":
             self.assertTrue(script.stat().st_mode & 0o100)
+
+    def test_installed_router_receives_app_hook_from_unrelated_working_directory(self):
+        # Use the real source and installed copy, not the dummy installer fixture.
+        installer.install(ROOT, self.home, sys.executable, windows=(sys.platform == "win32"))
+        script = self.home / "luna" / "runtime" / "luna_model_router.py"
+        payload = json.dumps({"hook_event_name": "UserPromptSubmit",
+                              "prompt": "README 오타 수정해줘"}, ensure_ascii=False).encode("utf-8")
+        result = subprocess.run([sys.executable, "-I", "-B", str(script), "app-hook"],
+                                cwd=self.root, input=payload, capture_output=True, timeout=5,
+                                env={**os.environ, 'CODEX_HOME': str(self.home)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hook = json.loads(result.stdout)["hookSpecificOutput"]
+        self.assertEqual(hook["hookEventName"], "UserPromptSubmit")
+        self.assertIn("gpt-6.1-terra, reasoning=medium", hook["additionalContext"])
+        self.assertFalse((self.home / "hooks.json").exists())
+        self.assertFalse((self.home / "luna" / "usage.jsonl").exists())
 
     def test_symlinked_runtime_directory_is_rejected(self):
         if not hasattr(Path, "symlink_to"):
